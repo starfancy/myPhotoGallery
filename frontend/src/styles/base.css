@@ -163,6 +163,17 @@ button,
 }
 
 /*
+ * 尊重系统「减少动态效果」：图表悬停的过渡动画降级为瞬时切换，
+ * 突出/压暗的状态变化本身仍然完整可见。chart-hover 是三个图表
+ * （Donut/HBar/Month）所有悬停动画元素的统一钩子 class。
+ */
+@media (prefers-reduced-motion: reduce) {
+  .chart-hover {
+    transition: none !important;
+  }
+}
+
+/*
  * 原图查看器（ImageLightbox 内的二级 PhotoSwipe）用浅色内描边与外层
  * 灯箱做视觉区分。
  *

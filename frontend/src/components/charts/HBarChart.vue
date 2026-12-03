@@ -1,20 +1,37 @@
 <template>
-  <div>
+  <div @mousemove="onMouseMove" @mouseleave="hoveredName = null">
     <template v-if="items.length > 0">
       <ul class="space-y-1.5" role="img" :aria-label="ariaLabel">
-        <li v-for="item in items" :key="item.name">
+        <li v-for="item in items" :key="item.name"
+            class="chart-hover transition-opacity duration-150"
+            :class="{ 'opacity-30': hoveredName !== null && hoveredName !== item.name }"
+            @mouseenter="hoveredName = item.name">
           <div class="flex items-baseline justify-between gap-2">
-            <span class="min-w-0 truncate text-xs text-ink-2">{{ item.name }}</span>
+            <span class="min-w-0 truncate text-xs"
+                  :class="hoveredName === item.name ? 'text-ink' : 'text-ink-2'">{{ item.name }}</span>
             <span class="shrink-0 text-xs tabular-nums text-ink-2">{{ item.count.toLocaleString() }}</span>
           </div>
-          <div data-testid="bar-track" class="mt-0.5 h-2 rounded bg-surface-2"
-               :title="`${item.name}：${item.count.toLocaleString()} 张（${pct(item.count)}%）`">
-            <div data-testid="bar-fill" class="h-2 rounded"
-                 :class="item.dimmed ? 'bg-ink-muted/40' : 'bg-primary'"
-                 :style="{ width: widthPct(item.count) + '%' }"></div>
+          <div data-testid="bar-track" class="mt-0.5 h-2 rounded bg-surface-2">
+            <div data-testid="bar-fill"
+                 class="chart-hover h-2 origin-center rounded transition-all duration-150"
+                 :class="fillClass(item)"
+                 :style="{
+                   width: widthPct(item.count) + '%',
+                   transform: hoveredName === item.name ? 'scaleY(1.25)' : 'none',
+                 }"></div>
           </div>
         </li>
       </ul>
+
+      <ChartTooltip :show="hoveredItem !== null" :x="mouse.x" :y="mouse.y">
+        <template v-if="hoveredItem">
+          <div class="font-medium">{{ hoveredItem.name }}</div>
+          <div class="mt-0.5 text-ink-2">
+            {{ hoveredItem.count.toLocaleString() }} 张 · 占比 {{ pct(hoveredItem.count) }}%
+          </div>
+        </template>
+      </ChartTooltip>
+
       <!-- sr-only 数据表：与图形为兄弟节点（不嵌在 role=img 内） -->
       <table class="sr-only">
         <caption>{{ title }}</caption>
@@ -35,7 +52,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from "vue"
+import { computed, ref } from "vue"
+import ChartTooltip from "./ChartTooltip.vue"
 
 interface BarItem {
   name: string
@@ -49,8 +67,18 @@ const props = defineProps<{
   total: number
 }>()
 
+// hoveredName：当前悬停行；null 表示无悬停
+const hoveredName = ref<string | null>(null)
+const mouse = ref({ x: 0, y: 0 })
+
 const maxCount = computed(() =>
   props.items.reduce((m, i) => Math.max(m, i.count), 0),
+)
+
+const hoveredItem = computed<BarItem | null>(() =>
+  hoveredName.value === null
+    ? null
+    : props.items.find((i) => i.name === hoveredName.value) ?? null,
 )
 
 function widthPct(count: number): number {
@@ -60,6 +88,20 @@ function widthPct(count: number): number {
 
 function pct(count: number): number {
   return props.total > 0 ? Math.round((count / props.total) * 100) : 0
+}
+
+function fillClass(item: BarItem): Record<string, boolean> {
+  // dimmed（其他/未知）是语义置灰，悬停只加高不变色
+  if (item.dimmed) return { "bg-ink-muted/40": true }
+  const hovered = hoveredName.value === item.name
+  return {
+    "bg-primary-text": hovered,
+    "bg-primary": !hovered,
+  }
+}
+
+function onMouseMove(e: MouseEvent) {
+  mouse.value = { x: e.clientX, y: e.clientY }
 }
 
 const ariaLabel = computed(() =>
