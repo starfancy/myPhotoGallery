@@ -147,11 +147,36 @@ describe("AdminOverview", () => {
     expect(w.text()).toContain("空闲") // status=idle
     expect(w.text()).toContain("path unreadable") // error message shown
 
+    // Recent audit is collapsed by default: expand before asserting rows.
+    await w.find('[data-testid="audit-toggle"]').trigger("click")
+
     // Recent audit: Chinese action labels rendered.
     expect(w.text()).toContain("创建图库")
     expect(w.text()).toContain("开始扫描")
     expect(w.text()).toContain("gallery:1")
     expect(w.text()).toContain("name=Home")
+  })
+
+  it("最近审计默认折叠，点击切换按钮展开/收起", async () => {
+    mockStatus(FULL_PAYLOAD)
+    const w = mountView()
+    await flushPromises()
+
+    const toggle = w.find('[data-testid="audit-toggle"]')
+    expect(toggle.exists()).toBe(true)
+    expect(toggle.attributes("aria-expanded")).toBe("false")
+    expect(toggle.attributes("aria-label")).toBe("展开审计记录")
+    // 折叠时审计条目不渲染进 DOM
+    expect(w.text()).not.toContain("创建图库")
+
+    await toggle.trigger("click")
+    expect(toggle.attributes("aria-expanded")).toBe("true")
+    expect(toggle.attributes("aria-label")).toBe("折叠审计记录")
+    expect(w.text()).toContain("创建图库")
+
+    await toggle.trigger("click")
+    expect(toggle.attributes("aria-expanded")).toBe("false")
+    expect(w.text()).not.toContain("创建图库")
   })
 
   it("renders empty-state messages when there are no roots or audits", async () => {
@@ -163,6 +188,9 @@ describe("AdminOverview", () => {
     const w = mountView()
     await flushPromises()
     expect(w.text()).toContain("暂无根目录")
+    // 审计空态也在折叠面板内，默认不可见
+    expect(w.text()).not.toContain("暂无审计记录")
+    await w.find('[data-testid="audit-toggle"]').trigger("click")
     expect(w.text()).toContain("暂无审计记录")
   })
 
@@ -192,6 +220,7 @@ describe("AdminOverview", () => {
     })
     const w = mountView()
     await flushPromises()
+    await w.find('[data-testid="audit-toggle"]').trigger("click")
     expect(w.text()).toContain("some_future_action")
   })
 
@@ -317,6 +346,7 @@ describe("AdminOverview", () => {
     })
     const w = mountView()
     await flushPromises()
+    await w.find('[data-testid="audit-toggle"]').trigger("click")
     // Locale-agnostic shape check (exact digits depend on tz).
     expect(w.text()).toMatch(/\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/)
   })

@@ -135,30 +135,40 @@
           </div>
         </section>
 
-        <!-- Recent audit -->
+        <!-- Recent audit：默认折叠，点击标题旁按钮展开（样式与 AdminLuts 分组折叠一致） -->
         <section>
-          <h2 class="mb-2 flex items-center justify-between text-sm font-medium text-ink-2">
+          <h2 class="mb-2 flex items-center gap-2 text-sm font-medium text-ink-2">
+            <button type="button"
+                    data-testid="audit-toggle"
+                    class="flex h-6 w-6 items-center justify-center rounded bg-surface-2 text-ink hover:bg-surface-3"
+                    :aria-expanded="auditExpanded"
+                    :aria-label="auditExpanded ? '折叠审计记录' : '展开审计记录'"
+                    @click="auditExpanded = !auditExpanded">
+              {{ auditExpanded ? "▼" : "▶" }}
+            </button>
             <span>最近审计 (20 条)</span>
-            <router-link to="/admin/audit" class="text-xs text-primary-text hover:underline">
+            <router-link to="/admin/audit" class="ml-auto text-xs text-primary-text hover:underline">
               查看全部 →
             </router-link>
           </h2>
-          <div v-if="data.recent_audit.length === 0" class="text-sm text-ink-2" role="status">
-            暂无审计记录
+          <div v-if="auditExpanded">
+            <div v-if="data.recent_audit.length === 0" class="text-sm text-ink-2" role="status">
+              暂无审计记录
+            </div>
+            <ul v-else class="divide-y divide-line rounded-lg bg-surface">
+              <li v-for="a in data.recent_audit" :key="a.id"
+                  class="flex flex-col gap-1 p-3 text-sm sm:flex-row sm:items-baseline sm:gap-4">
+                <span class="w-32 shrink-0 text-xs text-ink-muted">{{ formatTs(a.ts) }}</span>
+                <span class="w-24 shrink-0 font-medium">{{ auditActionLabel(a.action) }}</span>
+                <span class="w-36 shrink-0 truncate text-xs text-ink-2"
+                      :title="a.actor_ip">{{ a.actor_ip }}</span>
+                <span class="min-w-0 flex-1 truncate text-xs text-ink-2"
+                      :title="auditDetailText(a)">
+                  {{ auditDetailText(a) }}
+                </span>
+              </li>
+            </ul>
           </div>
-          <ul v-else class="divide-y divide-line rounded-lg bg-surface">
-            <li v-for="a in data.recent_audit" :key="a.id"
-                class="flex flex-col gap-1 p-3 text-sm sm:flex-row sm:items-baseline sm:gap-4">
-              <span class="w-32 shrink-0 text-xs text-ink-muted">{{ formatTs(a.ts) }}</span>
-              <span class="w-24 shrink-0 font-medium">{{ auditActionLabel(a.action) }}</span>
-              <span class="w-36 shrink-0 truncate text-xs text-ink-2"
-                    :title="a.actor_ip">{{ a.actor_ip }}</span>
-              <span class="min-w-0 flex-1 truncate text-xs text-ink-2"
-                    :title="auditDetailText(a)">
-                {{ auditDetailText(a) }}
-              </span>
-            </li>
-          </ul>
         </section>
 
       </template>
@@ -222,6 +232,9 @@ interface StatusResponse {
 const data = ref<StatusResponse | null>(null)
 const loading = ref(true)
 const error = ref("")
+
+// 最近审计默认收起，避免 20 行记录把概览页撑得过长
+const auditExpanded = ref(false)
 
 async function loadStatus(silent = false) {
   if (!silent) loading.value = true
