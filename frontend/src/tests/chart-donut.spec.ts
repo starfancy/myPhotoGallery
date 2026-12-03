@@ -75,9 +75,12 @@ describe("DonutChart", () => {
     expect(w.find("svg").exists()).toBe(false)
   })
 
-  it("默认中心显示总数", () => {
+  it("默认中心显示总数，数字用主文字色（深色主题下不回退成 UA 深色）", () => {
     const w = mountChart()
-    expect(w.find('[data-testid="donut-center"]').text()).toContain("4")
+    const center = w.find('[data-testid="donut-center"]')
+    expect(center.text()).toContain("4")
+    // 数字 span 显式声明 text-ink，不依赖继承
+    expect(center.findAll("span")[0].classes()).toContain("text-ink")
   })
 
   it("悬停扇区：该扇区加粗、其余压暗、中心切换、主题 tooltip 出现", async () => {
@@ -89,9 +92,12 @@ describe("DonutChart", () => {
     expect(arcs[1].classes()).toContain("opacity-30")
     expect(arcs[2].classes()).toContain("opacity-30")
 
-    const center = w.find('[data-testid="donut-center"]').text()
+    const centerEl = w.find('[data-testid="donut-center"]')
+    const center = centerEl.text()
     expect(center).toContain("广角")
     expect(center).toContain("25%")
+    // 悬停态数字同样显式主文字色
+    expect(centerEl.findAll("span")[1].classes()).toContain("text-ink")
 
     const tip = document.body.querySelector('[data-testid="chart-tooltip"]')!
     expect(tip.textContent).toContain("广角")

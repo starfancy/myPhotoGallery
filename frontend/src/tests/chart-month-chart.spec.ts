@@ -74,8 +74,8 @@ describe("MonthChart", () => {
     // 目标柱加宽 3→5、改用强调色
     expect(bars[0].attributes("width")).toBe("5")
     expect(bars[0].attributes("fill")).toContain("primary-text")
-    // 另一根柱压暗
-    expect(bars[1].classes()).toContain("opacity-30")
+    // 另一根柱轻微压暗（仅淡化 10%）
+    expect(bars[1].classes()).toContain("opacity-90")
   })
 
   it("零值月悬停同样显示标签与背景带", async () => {
@@ -97,6 +97,6 @@ describe("MonthChart", () => {
     const bars = w.findAll("rect[data-testid='bar']")
     expect(bars[0].attributes("width")).toBe("3")
     expect(bars[0].attributes("fill")).toContain("primary)")
-    expect(bars[1].classes().join(" ")).not.toContain("opacity-30")
+    expect(bars[1].classes().join(" ")).not.toContain("opacity-90")
   })
 })

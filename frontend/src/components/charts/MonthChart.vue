@@ -35,7 +35,7 @@
                   ? 'rgb(var(--color-primary-text))'
                   : 'rgb(var(--color-primary))'"
                 class="chart-hover transition-all duration-150"
-                :class="{ 'opacity-30': hoveredIndex !== null && hoveredIndex !== i }"
+                :class="{ 'opacity-90': hoveredIndex !== null && hoveredIndex !== i }"
                 pointer-events="none" />
         </template>
 

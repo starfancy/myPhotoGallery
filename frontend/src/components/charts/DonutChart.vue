@@ -20,13 +20,13 @@
                class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center">
             <template v-if="hoveredSeg">
               <span class="max-w-20 truncate text-xs text-ink-2">{{ hoveredSeg.name }}</span>
-              <span class="mt-0.5 text-base font-medium leading-none tabular-nums">
+              <span class="mt-0.5 text-base font-medium leading-none tabular-nums text-ink">
                 {{ hoveredSeg.count.toLocaleString() }}
               </span>
               <span class="mt-0.5 text-xs text-ink-2">{{ pct(hoveredSeg.count) }}%</span>
             </template>
             <template v-else>
-              <span class="text-xl font-medium leading-none tabular-nums">{{ total.toLocaleString() }}</span>
+              <span class="text-xl font-medium leading-none tabular-nums text-ink">{{ total.toLocaleString() }}</span>
               <span class="mt-1 text-xs text-ink-2">{{ label }}</span>
             </template>
           </div>
