@@ -1,8 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { flushPromises, mount } from "@vue/test-utils"
-import { createMemoryHistory, createRouter } from "vue-router"
 import { createPinia, setActivePinia } from "pinia"
-import AdminTrash from "../views/AdminTrash.vue"
+import TrashPane from "../components/admin/TrashPane.vue"
 
 const GALLERIES = [
   { id: 1, name: "Home", description: null, root_count: 1, image_count: 10 },
@@ -39,13 +38,6 @@ function response(body: unknown, status = 200) {
   })
 }
 
-function makeRouter() {
-  return createRouter({
-    history: createMemoryHistory(),
-    routes: [{ path: "/admin/trash", component: AdminTrash }],
-  })
-}
-
 async function mountView(trashBody: unknown = { entries: TRASH_ENTRIES, next_cursor: null }) {
   const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === "string" ? input : (input as Request).url ?? String(input)
@@ -56,16 +48,14 @@ async function mountView(trashBody: unknown = { entries: TRASH_ENTRIES, next_cur
   })
   vi.stubGlobal("fetch", fetchFn)
 
-  const router = makeRouter()
-  await router.push("/admin/trash")
-  const w = mount(AdminTrash, {
-    global: { plugins: [createPinia(), router] },
+  const w = mount(TrashPane, {
+    global: { plugins: [createPinia()] },
   })
   await flushPromises()
   return { w, fetchFn }
 }
 
-describe("AdminTrash", () => {
+describe("TrashPane", () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.unstubAllGlobals()

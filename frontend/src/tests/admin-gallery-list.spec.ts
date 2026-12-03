@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { flushPromises, mount } from "@vue/test-utils"
 import { createMemoryHistory, createRouter } from "vue-router"
 import { createPinia, setActivePinia } from "pinia"
-import AdminGalleryList from "../views/AdminGalleryList.vue"
+import GalleryListPane from "../components/admin/GalleryListPane.vue"
 
 const GALLERIES = [
   { id: 1, name: "Home", description: "Family photos", root_count: 2, image_count: 42 },
@@ -13,7 +13,6 @@ function makeRouter() {
   return createRouter({
     history: createMemoryHistory(),
     routes: [
-      { path: "/admin/galleries", component: AdminGalleryList },
       { path: "/admin/galleries/:gid", component: { template: "<div />" } },
     ],
   })
@@ -37,15 +36,14 @@ function mockFetchSequence(...responses: Array<{ body: unknown; status?: number 
 
 async function mountView() {
   const router = makeRouter()
-  await router.push("/admin/galleries")
-  const w = mount(AdminGalleryList, {
+  const w = mount(GalleryListPane, {
     global: { plugins: [createPinia(), router] },
   })
   await flushPromises()
   return w
 }
 
-describe("AdminGalleryList", () => {
+describe("GalleryListPane", () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.unstubAllGlobals()
@@ -54,8 +52,7 @@ describe("AdminGalleryList", () => {
   it("shows loading state before fetch resolves", () => {
     vi.stubGlobal("fetch", vi.fn().mockReturnValue(new Promise(() => {})))
     const router = makeRouter()
-    router.push("/admin/galleries")
-    const w = mount(AdminGalleryList, {
+    const w = mount(GalleryListPane, {
       global: { plugins: [createPinia(), router] },
     })
     expect(w.text()).toContain("加载中")

@@ -8,7 +8,7 @@ import {
   type Router,
 } from "vue-router"
 import { useAuthStore, type AuthUser } from "../stores/auth"
-import { authGuard } from "../router"
+import { authGuard, routes } from "../router"
 import AppHeader from "../components/AppHeader.vue"
 
 // A minimal set of routes that mirrors router.ts's meta flags. We can't
@@ -21,6 +21,11 @@ const testRoutes: RouteRecordRaw[] = [
   {
     path: "/admin",
     component: { template: "<div>admin</div>" },
+    meta: { requiresAdmin: true },
+  },
+  {
+    path: "/admin/galleries",
+    component: { template: "<div>admin galleries</div>" },
     meta: { requiresAdmin: true },
   },
   {
@@ -190,5 +195,25 @@ describe("AppHeader admin link", () => {
     const adminBtn = w.findAll("button").find((b) => b.text() === "管理")!
     await adminBtn.trigger("click")
     expect(w.find('a[href="/admin/users"]').exists()).toBe(true)
+  })
+
+  it("管理 dropdown 保留图库入口、不再有独立回收站入口", async () => {
+    seedUser("admin")
+    const r = makeRouter()
+    const w = mount(AppHeader, { global: { plugins: [r] } })
+    const adminBtn = w.findAll("button").find((b) => b.text() === "管理")!
+    await adminBtn.trigger("click")
+    expect(w.find('a[href="/admin/galleries"]').exists()).toBe(true)
+    expect(w.find('a[href="/admin/trash"]').exists()).toBe(false)
+  })
+})
+
+describe("legacy route redirects", () => {
+  it("/admin/trash 重定向到合并页的回收站标签", async () => {
+    // 直接用生产路由表构建 memory router（不挂 guard），验证 redirect 记录本身
+    const r = createRouter({ history: createMemoryHistory(), routes })
+    await r.push("/admin/trash")
+    expect(r.currentRoute.value.path).toBe("/admin/galleries")
+    expect(r.currentRoute.value.query.tab).toBe("trash")
   })
 })

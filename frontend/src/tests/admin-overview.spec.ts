@@ -15,7 +15,6 @@ function makeRouter() {
       { path: "/admin", component: { template: "<div />" } },
       { path: "/admin/galleries", component: { template: "<div />" } },
       { path: "/admin/users", component: { template: "<div />" } },
-      { path: "/admin/trash", component: { template: "<div />" } },
     ],
   })
 }

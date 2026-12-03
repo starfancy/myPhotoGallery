@@ -57,11 +57,6 @@
             @click="adminOpen = false">
             图库
           </router-link>
-          <router-link to="/admin/trash" role="menuitem"
-            class="flex min-h-11 items-center px-3 py-2 text-ink-2 hover:bg-surface-2 hover:text-ink"
-            @click="adminOpen = false">
-            回收站
-          </router-link>
           <router-link to="/admin/users" role="menuitem"
             class="flex min-h-11 items-center px-3 py-2 text-ink-2 hover:bg-surface-2 hover:text-ink"
             @click="adminOpen = false">

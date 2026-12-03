@@ -6,7 +6,8 @@ import {
 } from "vue-router"
 import { useAuthStore } from "./stores/auth"
 
-const routes: RouteRecordRaw[] = [
+// 导出供路由结构/重定向测试直接断言（见 admin-routes.spec.ts）
+export const routes: RouteRecordRaw[] = [
   { path: "/", redirect: "/galleries" },
   { path: "/login", component: () => import("./views/LoginView.vue"), meta: { public: true } },
   { path: "/galleries", component: () => import("./views/GalleryListView.vue") },
@@ -30,8 +31,9 @@ const routes: RouteRecordRaw[] = [
     meta: { requiresAdmin: true },
   },
   {
+    // 回收站已并入图库管理页的标签；旧链接重定向到对应标签
     path: "/admin/trash",
-    component: () => import("./views/AdminTrash.vue"),
+    redirect: { path: "/admin/galleries", query: { tab: "trash" } },
     meta: { requiresAdmin: true },
   },
   {

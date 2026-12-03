@@ -6,7 +6,9 @@
       this to 4 stat cards (images/galleries/roots/users) + scan list +
       audit + manage-galleries link. Space cards require backend fields
       (cache size on disk, trash count) that /api/admin/status does not
-      return today — they land in a later phase together with AdminTrash.
+      return today. The thumbnail-cache card later shipped as its own
+      on-demand section below; trash management lives in the 回收站 tab
+      of the merged gallery admin page (/admin/galleries?tab=trash).
       Section order below matches the plan: stats -> scan -> audit -> link.
   -->
   <div>
