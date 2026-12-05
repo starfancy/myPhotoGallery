@@ -898,7 +898,7 @@ const ariaLabel = computed(() =>
 - [ ] **Step 4: 跑测试确认通过**
 
 Run: `cd frontend && npx vitest run src/tests/chart-hbar.spec.ts`
-Expected: 11 个用例全 PASS（原 8 + 新 3：select 两条 + 角色动态切换一条）。
+Expected: 12 个用例全 PASS（原 9 + 新 3：select 两条 + 角色动态切换一条）。
 
 - [ ] **Step 5: Commit**
 
