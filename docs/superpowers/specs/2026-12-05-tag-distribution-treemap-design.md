@@ -108,7 +108,7 @@ Props：`{ major: MajorGroup | null, color: string }`，`major === null` 时不�
 
 新增/变更：
 
-- 标题行右侧放分段控件：两个按钮「组成图」「条形图」，`aria-pressed` 标记当前视图，默认 `treemap`。
+- 标题行右侧放分段控件：两个按钮「组成图」「条形图」，`role="tablist"`/`role="tab"` + `aria-selected`（样式照搬 AdminGalleryList），默认 `treemap`。
 - `sortedMajors` 计算属性（见 §2），两个视图共用。
 - 组成图视图：`<TagTreemap :selectable="true" @select="openDrill">`。
 - 条形图视图：改用共享组件 `<HBarChart>`（替换自制横条），传降序后的一级 items 与总数；HBarChart 新增可选 select 能力（见 §3.5），行点击同样 `openDrill`。
@@ -146,7 +146,7 @@ Props：`{ major: MajorGroup | null, color: string }`，`major === null` 时不�
 
 ## 5. 交互与无障碍汇总
 
-- 视图切换：分段按钮，键盘可达，`aria-pressed` 表达选中。
+- 视图切换：沿用 AdminGalleryList 的标签页模式（`role="tablist"` + `role="tab"` + `aria-selected`，同款 `bg-surface-2` 分段容器样式），键盘可达。
 - 一级矩形：button 元素，aria-label 模板 `「{name}，{count} 张，占比 {pct}%，点击查看二级分布」`；Enter/Space 开浮层。
 - 浮层：`role="dialog" aria-modal` + `aria-labelledby` 标题；Esc / ✕ / 点遮罩三种关闭路径；焦点进入与还原（§3.3）。
 - 两个 treemap 各配 sr-only 数据表；现有 HBarChart/DonutChart 已有的模式照抄。
@@ -198,10 +198,14 @@ Props：`{ major: MajorGroup | null, color: string }`，`major === null` 时不�
 | 文件 | 动作 |
 |---|---|
 | `frontend/src/utils/treemap.ts` | 新增 squarify 纯函数 |
+| `frontend/src/components/charts/tagStats.ts` | 新增：共享类型（MajorGroup 等）+ 固定配色映射与 alpha 阶梯工具 |
 | `frontend/src/components/charts/TagTreemap.vue` | 新增 |
 | `frontend/src/components/charts/TagDrilldownModal.vue` | 新增 |
 | `frontend/src/components/charts/TagStatsPanel.vue` | 重写（保留数据加载与空态） |
 | `frontend/src/components/charts/HBarChart.vue` | 小改：可选 selectable/select |
 | `frontend/src/tests/treemap.spec.ts` | 新增：squarify 纯函数测试 |
-| `frontend/src/tests/tag-stats-panel.spec.ts` | 新增：面板/视图切换/浮层测试 |
+| `frontend/src/tests/tag-stats-colors.spec.ts` | 新增：配色映射纯函数测试 |
+| `frontend/src/tests/tag-treemap.spec.ts` | 新增：树图组件测试 |
+| `frontend/src/tests/tag-drilldown-modal.spec.ts` | 新增：上浮层测试 |
+| `frontend/src/tests/tag-stats-panel.spec.ts` | 新增：面板/视图切换/联动测试 |
 | 后端 | **无改动** |
