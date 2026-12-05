@@ -88,4 +88,22 @@ describe("TagTreemap", () => {
     const w = mountChart({ items: [], total: 0 })
     expect(w.text()).toContain("暂无数据")
   })
+
+  it("容器角色随 selectable 动态切换：group（可交互）/ img（静态叶子层）", () => {
+    const clickable = mountChart({ selectable: true })
+    expect(clickable.find('[role="group"]').attributes("aria-label")).toContain("一级标签分布")
+    expect(clickable.find('[role="img"]').exists()).toBe(false)
+
+    const staticW = mountChart()
+    expect(staticW.find('[role="img"]').attributes("aria-label")).toContain("一级标签分布")
+    expect(staticW.find('[role="group"]').exists()).toBe(false)
+  })
+
+  it("selectable=true：单元格是原生 button，Enter/Space 激活由浏览器原生行为保证（jsdom 不合成键盘激活）", () => {
+    const w = mountChart({ selectable: true })
+    // 原生 <button type="button"> 隐式支持 Enter/Space → click，组件不另挂 keydown 以免双触发
+    const cell = w.find('[data-testid="treemap-cell"]')
+    expect(cell.element.tagName).toBe("BUTTON")
+    expect(cell.attributes("type")).toBe("button")
+  })
 })

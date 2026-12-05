@@ -1,7 +1,7 @@
 <template>
   <div @mousemove="onMouseMove" @mouseleave="hoveredName = null">
     <div v-if="rects.length > 0"
-         role="img"
+         :role="selectable ? 'group' : 'img'"
          :aria-label="ariaLabel"
          class="relative w-full overflow-hidden rounded bg-surface-2"
          :class="heightClass">
@@ -85,6 +85,7 @@ const emit = defineEmits<{ (e: "select", name: string): void }>()
 const hoveredName = ref<string | null>(null)
 const mouse = ref({ x: 0, y: 0 })
 
+// 调用方保证 items 已按 count 降序；squarify 本身不排序（见 utils/treemap.ts）
 const rects = computed<(TreemapRect & { color: string })[]>(() => {
   const colorByName = new Map(props.items.map((i) => [i.name, i.color]))
   return squarify(props.items).map((r) => ({
