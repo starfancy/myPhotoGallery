@@ -513,6 +513,23 @@ describe("TagTreemap", () => {
     expect(w.emitted("select")![0]).toEqual(["自然风光"])
   })
 
+  it("容器角色随 selectable 动态切换：group（可交互）/ img（静态叶子层）", () => {
+    const clickable = mountChart({ selectable: true })
+    expect(clickable.find('[role="group"]').attributes("aria-label")).toContain("一级标签分布")
+    expect(clickable.find('[role="img"]').exists()).toBe(false)
+
+    const staticW = mountChart()
+    expect(staticW.find('[role="img"]').attributes("aria-label")).toContain("一级标签分布")
+    expect(staticW.find('[role="group"]').exists()).toBe(false)
+  })
+
+  it("selectable=true：单元格是原生 button，Enter/Space 激活由浏览器原生行为保证（jsdom 不合成键盘激活）", () => {
+    const w = mountChart({ selectable: true })
+    // 原生 <button type="button"> 隐式支持 Enter/Space → click，组件不另挂 keydown 以免双触发
+    expect(w.find('[data-testid="treemap-cell"]').element.tagName).toBe("BUTTON")
+    expect(w.find('[data-testid="treemap-cell"]').attributes("type")).toBe("button")
+  })
+
   it("悬停单元格：其余压暗，tooltip 显示名称与占比", async () => {
     const w = mountChart()
     const cells = w.findAll('[data-testid="treemap-cell"]')
@@ -548,7 +565,7 @@ Expected: FAIL，无法解析 `../components/charts/TagTreemap.vue`。
 <template>
   <div @mousemove="onMouseMove" @mouseleave="hoveredName = null">
     <div v-if="rects.length > 0"
-         role="img"
+         :role="selectable ? 'group' : 'img'"
          :aria-label="ariaLabel"
          class="relative w-full overflow-hidden rounded bg-surface-2"
          :class="heightClass">
@@ -681,7 +698,7 @@ const ariaLabel = computed(
 - [ ] **Step 4: 跑测试确认通过**
 
 Run: `cd frontend && npx vitest run src/tests/tag-treemap.spec.ts`
-Expected: 7 个用例全 PASS。
+Expected: 9 个用例全 PASS（原 7 + ARIA 角色动态切换 2 条硬化用例）。
 
 - [ ] **Step 5: Commit**
 
@@ -724,6 +741,18 @@ git commit -m "feat(charts): TagTreemap 矩形树图组件（悬停压暗+toolti
     await btn.trigger("click")
     expect(w.emitted("select")![0]).toEqual(["Pentax"])
   })
+
+  it("容器角色随 selectable 动态切换：group（可交互）/ img（静态）", () => {
+    const staticW = mountChart()
+    expect(staticW.find('[role="img"]').exists()).toBe(true)
+    expect(staticW.find('[role="group"]').exists()).toBe(false)
+
+    const clickableW = mount(HBarChart, {
+      props: { title: "相机厂商", items: ITEMS, total: 165, selectable: true },
+    })
+    expect(clickableW.find('[role="group"]').attributes("aria-label")).toContain("相机厂商")
+    expect(clickableW.find('[role="img"]').exists()).toBe(false)
+  })
 ```
 
 - [ ] **Step 2: 跑测试确认失败**
@@ -739,7 +768,7 @@ Expected: 新增 2 个用例 FAIL（`selectable` 不存在 / 找不到 button）
 <template>
   <div @mousemove="onMouseMove" @mouseleave="hoveredName = null">
     <template v-if="items.length > 0">
-      <ul class="space-y-1.5" role="img" :aria-label="ariaLabel">
+      <ul class="space-y-1.5" :role="selectable ? 'group' : 'img'" :aria-label="ariaLabel">
         <li v-for="item in items" :key="item.name"
             class="chart-hover transition-opacity duration-150"
             :class="{ 'opacity-30': hoveredName !== null && hoveredName !== item.name }"
@@ -869,7 +898,7 @@ const ariaLabel = computed(() =>
 - [ ] **Step 4: 跑测试确认通过**
 
 Run: `cd frontend && npx vitest run src/tests/chart-hbar.spec.ts`
-Expected: 10 个用例全 PASS（原 8 + 新 2）。
+Expected: 11 个用例全 PASS（原 8 + 新 3：select 两条 + 角色动态切换一条）。
 
 - [ ] **Step 5: Commit**
 
@@ -1396,7 +1425,7 @@ git commit -m "feat(charts): 标签分布面板双视图（treemap/降序条形�
 - [ ] **Step 1: 全量前端测试**
 
 Run: `cd frontend && npm test`
-Expected: 全部 PASS（含既有 admin-overview / scene-folder-filter / analytics-panel 等回归；新增 33 个用例：treemap 5 + tag-stats-colors 6 + tag-treemap 7 + chart-hbar 追加 2 + tag-drilldown-modal 6 + tag-stats-panel 7，若有偏差以实际输出为准但不得有 FAIL）。
+Expected: 全部 PASS（含既有 admin-overview / scene-folder-filter / analytics-panel 等回归；新增 36 个用例：treemap 5 + tag-stats-colors 6 + tag-treemap 9 + chart-hbar 追加 3 + tag-drilldown-modal 6 + tag-stats-panel 7，若有偏差以实际输出为准但不得有 FAIL）。
 
 - [ ] **Step 2: 类型检查与生产构建**
 

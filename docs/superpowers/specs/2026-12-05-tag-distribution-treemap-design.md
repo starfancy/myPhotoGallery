@@ -89,7 +89,7 @@ Props：
 - 矩形内文字：名称（`text-xs`/`text-sm` 视面积）+ 计数；**不做测量自适应**，采用确定性规则——面积（百分比 w×h）低于阈值（如 `< 9`）时只渲染色块，名称与数值交给悬停 tooltip，避免文字溢出。
 - 悬停：复用现有 HBarChart 的交互语言——悬停块保持全色、其余块 `opacity-30`；`ChartTooltip` 跟随鼠标显示「名称 / N 张 / 占比 X%」。
 - 点击或键盘 Enter/Space（button 原生）触发 `select(name)` 事件。
-- 无障碍：容器 `role="img"` + 汇总 `aria-label`；同级附 sr-only 数据表（名称/张数/占比），写法对齐 HBarChart/DonutChart。
+- 无障碍：容器在非交互（叶子层）时 `role="img"`、可点击（selectable）时 `role="group"` + 汇总 `aria-label`（避免可聚焦 button 被 img 的 presentational 子代语义压平）；同级附 sr-only 数据表（名称/张数/占比），写法对齐 HBarChart/DonutChart。键盘 Enter/Space 由原生 button 激活行为保证。
 
 ### 3.3 `components/charts/TagDrilldownModal.vue`（新增，上浮层）
 
@@ -118,7 +118,7 @@ Props：`{ major: MajorGroup | null, color: string }`，`major === null` 时不�
 ### 3.5 `components/charts/HBarChart.vue`（小改，向后兼容）
 
 - 新增可选 prop `selectable?: boolean` 与 emit `(e: "select", name: string)`。
-- `selectable` 为真时，行从 `<li>` 改为可聚焦的 `<li>` + 内部 button 或直接 button 行（保持现有 DOM 结构与 class，测试用的 `data-testid="bar-fill"` 保留），加 `cursor-pointer` 与悬停按压反馈；为假时行为与现状完全一致（AnalyticsPanel 两个用法不受影响）。
+- `selectable` 为真时，行从 `<li>` 改为可聚焦的 `<li>` + 内部 button 或直接 button 行（保持现有 DOM 结构与 class，测试用的 `data-testid="bar-fill"` 保留），加 `cursor-pointer` 与悬停按压反馈；为假时行为与现状完全一致（AnalyticsPanel 两个用法不受影响）。容器角色同样动态化：selectable 时 `role="group"`，否则保持 `role="img"`（与 TagTreemap 的 ARIA 处理一致）。
 
 ---
 
