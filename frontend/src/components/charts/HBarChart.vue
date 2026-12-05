@@ -1,25 +1,36 @@
 <template>
   <div @mousemove="onMouseMove" @mouseleave="hoveredName = null">
     <template v-if="items.length > 0">
-      <ul class="space-y-1.5" role="img" :aria-label="ariaLabel">
+      <ul class="space-y-1.5" :role="selectable ? 'group' : 'img'" :aria-label="ariaLabel">
         <li v-for="item in items" :key="item.name"
             class="chart-hover transition-opacity duration-150"
             :class="{ 'opacity-30': hoveredName !== null && hoveredName !== item.name }"
             @mouseenter="hoveredName = item.name">
-          <div class="flex items-baseline justify-between gap-2">
-            <span class="min-w-0 truncate text-xs"
-                  :class="hoveredName === item.name ? 'text-ink' : 'text-ink-2'">{{ item.name }}</span>
-            <span class="shrink-0 text-xs tabular-nums text-ink-2">{{ item.count.toLocaleString() }}</span>
-          </div>
-          <div data-testid="bar-track" class="mt-0.5 h-2 rounded bg-surface-2">
-            <div data-testid="bar-fill"
-                 class="chart-hover h-2 origin-center rounded transition-all duration-150"
-                 :class="fillClass(item)"
-                 :style="{
-                   width: widthPct(item.count) + '%',
-                   transform: hoveredName === item.name ? 'scaleY(1.25)' : 'none',
-                 }"></div>
-          </div>
+          <!-- selectable 时整行是原生 button（键盘 Enter/Space 原生可达）；否则是 div，行为与旧版一致 -->
+          <component
+            :is="selectable ? 'button' : 'div'"
+            :type="selectable ? 'button' : undefined"
+            class="block w-full text-left"
+            :class="selectable
+              ? 'cursor-pointer rounded focus:outline-none focus:ring-2 focus:ring-primary'
+              : ''"
+            @click="selectable && emit('select', item.name)"
+          >
+            <div class="flex items-baseline justify-between gap-2">
+              <span class="min-w-0 truncate text-xs"
+                    :class="hoveredName === item.name ? 'text-ink' : 'text-ink-2'">{{ item.name }}</span>
+              <span class="shrink-0 text-xs tabular-nums text-ink-2">{{ item.count.toLocaleString() }}</span>
+            </div>
+            <div data-testid="bar-track" class="mt-0.5 h-2 rounded bg-surface-2">
+              <div data-testid="bar-fill"
+                   class="chart-hover h-2 origin-center rounded transition-all duration-150"
+                   :class="fillClass(item)"
+                   :style="{
+                     width: widthPct(item.count) + '%',
+                     transform: hoveredName === item.name ? 'scaleY(1.25)' : 'none',
+                   }"></div>
+            </div>
+          </component>
         </li>
       </ul>
 
@@ -61,11 +72,17 @@ interface BarItem {
   dimmed?: boolean
 }
 
-const props = defineProps<{
-  title: string
-  items: BarItem[]
-  total: number
-}>()
+const props = withDefaults(
+  defineProps<{
+    title: string
+    items: BarItem[]
+    total: number
+    selectable?: boolean
+  }>(),
+  { selectable: false },
+)
+
+const emit = defineEmits<{ (e: "select", name: string): void }>()
 
 // hoveredName：当前悬停行；null 表示无悬停
 const hoveredName = ref<string | null>(null)

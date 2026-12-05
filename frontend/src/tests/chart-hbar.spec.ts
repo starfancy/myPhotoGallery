@@ -104,4 +104,34 @@ describe("HBarChart", () => {
     expect(document.body.querySelector('[data-testid="chart-tooltip"]')!.getAttribute("style"))
       .toContain("display: none")
   })
+
+  it("selectable 默认 false：行内没有 button，不发 select", async () => {
+    const w = mountChart()
+    expect(w.find("li button").exists()).toBe(false)
+    await w.findAll("li")[0].trigger("click")
+    expect(w.emitted("select")).toBeUndefined()
+  })
+
+  it("selectable=true：行变为可点击 button，点击发 select(name)", async () => {
+    const w = mount(HBarChart, {
+      props: { title: "相机厂商", items: ITEMS, total: 165, selectable: true },
+    })
+    const btn = w.findAll("li")[0].find("button")
+    expect(btn.exists()).toBe(true)
+    expect(btn.classes()).toContain("cursor-pointer")
+    await btn.trigger("click")
+    expect(w.emitted("select")![0]).toEqual(["Pentax"])
+  })
+
+  it("容器角色随 selectable 动态切换：group（可交互）/ img（静态）", () => {
+    const staticW = mountChart()
+    expect(staticW.find('[role="img"]').exists()).toBe(true)
+    expect(staticW.find('[role="group"]').exists()).toBe(false)
+
+    const clickableW = mount(HBarChart, {
+      props: { title: "相机厂商", items: ITEMS, total: 165, selectable: true },
+    })
+    expect(clickableW.find('[role="group"]').attributes("aria-label")).toContain("相机厂商")
+    expect(clickableW.find('[role="img"]').exists()).toBe(false)
+  })
 })
