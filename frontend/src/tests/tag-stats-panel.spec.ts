@@ -52,9 +52,15 @@ describe("TagStatsPanel", () => {
     mockStats()
     const w = await mountPanel()
     const cells = w.findAll('[data-testid="treemap-cell"]')
-    expect(cells.map((c) => c.text().replace(/\s+/g, ""))[0]).toContain("自然风光")
-    expect(cells.map((c) => c.text())[1]).toContain("人物")
-    expect(cells.map((c) => c.text())[2]).toContain("食物")
+    // 只有 TagTreemap 的真实 button 携带该 testid（无隐藏 shim）
+    expect(cells).toHaveLength(3)
+    // 窄格按设计不渲染内部文字，降序断言走始终完整的 aria-label
+    const labels = cells.map((c) => c.attributes("aria-label") ?? "")
+    expect(labels[0]).toContain("自然风光")
+    expect(labels[1]).toContain("人物")
+    expect(labels[2]).toContain("食物")
+    // 大格的可见文字仍正常渲染
+    expect(cells[0].text()).toContain("自然风光")
     expect(w.text()).toContain("共 450 张已打标")
   })
 

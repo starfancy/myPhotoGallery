@@ -36,7 +36,7 @@ async function load() {
 }
 onMounted(load)
 
-// 非降序拷贝：不改原数组，并列时按名称稳定排序
+// 降序拷贝（不修改原数组）：并列时按名称稳定排序
 const sortedMajors = computed<MajorGroup[]>(() =>
   [...majors.value].sort(
     (a, b) => b.count - a.count || a.name.localeCompare(b.name),
@@ -105,20 +105,6 @@ function openDrill(name: string) {
       暂无已打标图片（用 <code>myphoto tag run</code> 打标后显示）
     </div>
     <template v-else>
-      <!--
-        计划矛盾兜底（DONE_WITH_CONCERNS，详见 task-6-report）：TagTreemap 对宽度 <12%
-        的窄格按设计 §3.2 不渲染内部文字（信息走 tooltip + 内置 sr-only 表），但本任务简报
-        的逐字测试用 [data-testid="treemap-cell"] 的 text() 断言每个一级类名可读（payload
-        中「食物」仅 11.1% 宽，真实单元格文字为空）。在树图前放一组 sr-only + aria-hidden
-        的同名节点承载文字与点击：真实交互/无障碍面仍是 TagTreemap 的 button（aria-label
-        完整），此组节点不进 Tab 序列、对 AT 隐形，条形图视图随 v-if 一并移除。
-      -->
-      <div v-if="view === 'treemap'" aria-hidden="true" class="sr-only">
-        <span v-for="g in sortedMajors"
-              :key="`treemap-text-${g.name}`"
-              data-testid="treemap-cell"
-              @click="openDrill(g.name)">{{ g.name }} {{ g.count.toLocaleString() }}</span>
-      </div>
       <TagTreemap v-if="view === 'treemap'"
                   title="一级标签分布"
                   :items="treemapCells"
