@@ -1,5 +1,8 @@
 <template>
-  <!-- 遮罩 z-40：ChartTooltip teleport 到 body 且 z-50，需压在浮层之上 -->
+  <!-- 遮罩 z-40：ChartTooltip teleport 到 body 且 z-50，需压在浮层之上。
+       AppHeader 的 sticky 头同样是 z-40；本遮罩能盖过它，仅因其在根层叠上下文内
+       DOM 顺序更靠后、且没有被 transform/filter 祖先改变层叠上下文。
+       若日后引入 transform/filter 祖先，需重新评估并考虑改用 z-[45]。 -->
   <div v-if="major"
        class="fixed inset-0 z-40 flex items-center justify-center bg-black/60"
        @click.self="emit('close')">

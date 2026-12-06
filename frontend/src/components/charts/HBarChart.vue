@@ -10,6 +10,7 @@
           <component
             :is="selectable ? 'button' : 'div'"
             :type="selectable ? 'button' : undefined"
+            :aria-label="selectable ? `${item.name}，${item.count.toLocaleString()} 张，点击查看二级分布` : undefined"
             class="block w-full text-left"
             :class="selectable
               ? 'cursor-pointer rounded focus:outline-none focus:ring-2 focus:ring-primary'

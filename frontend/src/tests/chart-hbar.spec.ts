@@ -134,4 +134,22 @@ describe("HBarChart", () => {
     expect(clickableW.find('[role="group"]').attributes("aria-label")).toContain("相机厂商")
     expect(clickableW.find('[role="img"]').exists()).toBe(false)
   })
+
+  it("selectable=true：button 带 type=button 与完整下钻 aria-label", () => {
+    const w = mount(HBarChart, {
+      props: { title: "相机厂商", items: ITEMS, total: 165, selectable: true },
+    })
+    const btn = w.findAll("li")[0].find("button")
+    expect(btn.attributes("type")).toBe("button")
+    expect(btn.attributes("aria-label")).toContain("Pentax")
+    expect(btn.attributes("aria-label")).toContain("点击查看二级分布")
+  })
+
+  it("selectable 默认 false：内层是 div 且无 aria-label/type", () => {
+    const w = mountChart()
+    const inner = w.findAll("li")[0].element.firstElementChild
+    expect(inner?.tagName).toBe("DIV")
+    expect(inner?.getAttribute("aria-label")).toBeNull()
+    expect(inner?.getAttribute("type")).toBeNull()
+  })
 })

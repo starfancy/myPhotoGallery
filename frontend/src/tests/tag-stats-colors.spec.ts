@@ -20,6 +20,17 @@ describe("majorColor", () => {
     expect(majorColor("火星地貌", 6)).toEqual({ n: 1, alpha: 1 })
     expect(majorColor("深海", 7)).toEqual({ n: 2, alpha: 1 })
   })
+
+  it("9 个已知一级类全部按固定表映射", () => {
+    const expected: Array<[string, number, number]> = [
+      ["自然风光", 1, 1], ["植物花卉", 2, 1], ["城市建筑", 3, 1],
+      ["人物", 4, 1], ["室内家居", 5, 1], ["食物", 6, 1],
+      ["宠物动物", 1, 0.75], ["交通工具", 2, 0.75], ["文档截图", 3, 0.75],
+    ]
+    expected.forEach(([name, n, alpha], i) => {
+      expect(majorColor(name, i)).toEqual({ n, alpha })
+    })
+  })
 })
 
 describe("chartColor / minorColor", () => {
