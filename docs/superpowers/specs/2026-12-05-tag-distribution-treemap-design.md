@@ -6,6 +6,13 @@
 
 ---
 
+## 实施期变更（相对原设计，均已实现）
+
+1. **2026-12-06（commit 601cf49）默认视图改为条形图**：tab 顺序调整为「条形图 / 组成图」，条形图置前且默认选中（原为默认组成图）。
+2. **2026-12-06（commit 0646815）布局算法由 squarified 改为纵向 strip treemap**：真实库（2,923 张/9 类）实测，squarify 在宽容器（1100×288）中让 6 个小类各自成细竖列，最差宽高比 127:1、最小类仅 2px 宽。纵向 strip 严格按名次列向流动（列左→右、列内上→下），同数据下最差 9.5:1、平均 4.5:1，且天然满足「第 N+1 块排在第 N 块下方/后续跟随」的阅读预期；二级浮层（672×320）同步受益（自然风光 10 个二级类最差 87.8:1→4.6:1）。全量 9 类×两种容器对比仅「交通工具」3 项小数据集轻微退步（1.9:1→5.3:1，仍可读）。接口签名与百分比坐标约定不变，详见 §3.1。
+
+---
+
 ## 1. 目标与范围
 
 管理概览页「标签分布」面板两项改造：
@@ -13,13 +20,13 @@
 1. **条形图按数量从上到下降序排列**（现状一级按后端 HIERARCHY 固定顺序输出，不反映数量）。
 2. **新增组成矩形树图**：一级标签按计数占比铺成面积矩形（参考用户提供的股市板块 treemap 截图）；点击某个一级矩形后，**上浮模态层**展示该一级下二级标签的 treemap 分布。
 
-面板顶部用分段控件在「组成图 / 条形图」两个视图间切换，**默认组成图**，两种视图同源一份数据。
+面板顶部用分段控件在「条形图 / 组成图」两个视图间切换（实施期调整为条形图置前且默认选中，见文首变更记录），两种视图同源一份数据。
 
 ### 关键决策（用户已确认）
 
 - 上浮层内二级标签**也用矩形树图**（不用条形图、不做树图+条形混合）。
-- 两个视图以 **Tab 分段切换、默认树图**，不上下堆叠（避免概览页高度翻倍）。
-- **不引入图表库**：手写 squarify 布局（纯 TS 函数）+ HTML div 渲染，与现有 HBarChart / DonutChart / MonthChart 的零依赖手写图表路线一致。
+- 两个视图以 **Tab 分段切换**（实施期改为默认条形图），不上下堆叠（避免概览页高度翻倍）。
+- **不引入图表库**：手写 treemap 布局纯 TS 函数（实施期由 squarify 改为纵向 strip，见文首）+ HTML div 渲染，与现有 HBarChart / DonutChart / MonthChart 的零依赖手写图表路线一致。
 - **后端零改动**：`/api/tags/stats` 已返回一级 `count` 与其下二级计数（二级本就按计数降序）；一级降序在前端做，避免影响浏览页 `SceneFilter` 下拉依赖的 HIERARCHY 顺序。
 - 配色按**类名固定映射**（不按当前排名轮换），保证同一标签跨视图、跨访问颜色稳定。
 - 条形图视图的行可点击，打开与树图视图**同一个**二级上浮层；现有 +/− 行内展开二级的交互移除。
@@ -65,15 +72,15 @@ export interface TreemapInput { name: string; count: number }
 export interface TreemapRect extends TreemapInput {
   x: number; y: number; w: number; h: number  // 均为 0..100 的百分比坐标
 }
-export function squarify(items: TreemapInput[], w = 100, h = 100): TreemapRect[]
+export function verticalStrip(items: TreemapInput[], w = 100, h = 100): TreemapRect[]
 ```
 
-- 实现 Bruls/Huijing/van Wijk **squarified treemap** 算法：沿最短边逐行放置，行内宽高比恶化前结算当前行。
+- 实现 **纵向 strip treemap**（Bederson/Shneiderman/Wattenberg strip 算法的纵向版；替换原设计的 squarified，理由见文首「实施期变更」）：列从左到右排布、列内自上而下严格按输入顺序堆叠；每列宽度由「加入下一项是否改善列内最差宽高比」决定，持平也吞并以减少列数。
 - 固定以 100×100 虚拟容器计算，输出坐标直接作为 CSS `left/top/width/height` 百分比，组件无需知道像素尺寸，天然响应式。
 - 约定：
   - 过滤 `count <= 0` 的项；输入为空 → 返回 `[]`；单项 → 整块铺满。
   - 输入项需已按 count 降序（调用方保证；函数内不再排序，保持纯布局职责）。
-  - 浮点收尾：最后一个矩形直接贴齐容器右/下边界，避免接缝与溢出（误差吸收在最后一项）。
+  - 浮点收尾：列内最后一块吃满剩余高度、全局最后一块贴齐容器右缘，避免接缝与溢出（误差吸收在末项）。
 - 纯函数无 DOM 依赖，可在 vitest（jsdom 或 node 环境）直接测。
 
 ### 3.2 `components/charts/TagTreemap.vue`（新增，展示型）
@@ -97,7 +104,7 @@ Props：`{ major: MajorGroup | null, color: string }`，`major === null` 时不�
 
 - 结构沿用 `DirectoryChooser.vue` 的成熟模式：`fixed inset-0 z-50` 半透明遮罩（点击遮罩自身关闭，`@click.self`）+ 居中 `role="dialog" aria-modal="true"` 卡片，`max-w-2xl`、小屏 1rem 边距。
 - 头部：`{一级名} · {count.toLocaleString()} 张` + 右上角 ✕ 关闭钮（`aria-label="关闭"`）。
-- 内容：该一级的 minors 经 `squarify` 渲染为 `<TagTreemap :selectable="false">`。
+- 内容：该一级的 minors 经 `verticalStrip` 渲染为 `<TagTreemap :selectable="false">`。
 - 二级配色：取父级主色的**透明度阶梯**——按 minors 降序名次应用 alpha `1.0 / 0.82 / 0.66 / 0.52 / 0.42 / ...`（下限 0.32，之后保持），同色系深浅表达量级，且与主图父块颜色同源。颜色用 `rgb(var(--color-chart-N) / alpha)` 形式，明暗主题自动适配。
 - 键盘与焦点：直接复用现有组合式函数 `composables/useDialogFocus.ts`（DirectoryChooser 同款，已含进入聚焦首个可聚焦元素、Esc 关闭、Tab 面板内循环、关闭后焦点还原触发器、卸载清理），不手写监听。`open = computed(() => props.major !== null)`，`onClose` 调父组件置 null。
 - 浮层内二级块的悬停 tooltip 复用 `ChartTooltip`：它 Teleport 到 body 且为 `z-50`，与遮罩同层；teleport 节点挂载在 `#app` 之后，同 z-index 下后入 DOM 者在上，tooltip 可正常盖在浮层之上（实现时验证一次，若被压住则把浮层遮罩降为 z-40、卡片 z-50，不动共享 tooltip）。
@@ -197,13 +204,13 @@ Props：`{ major: MajorGroup | null, color: string }`，`major === null` 时不�
 
 | 文件 | 动作 |
 |---|---|
-| `frontend/src/utils/treemap.ts` | 新增 squarify 纯函数 |
+| `frontend/src/utils/treemap.ts` | 新增纵向 strip 纯函数（原 squarify 已被替换） |
 | `frontend/src/components/charts/tagStats.ts` | 新增：共享类型（MajorGroup 等）+ 固定配色映射与 alpha 阶梯工具 |
 | `frontend/src/components/charts/TagTreemap.vue` | 新增 |
 | `frontend/src/components/charts/TagDrilldownModal.vue` | 新增 |
 | `frontend/src/components/charts/TagStatsPanel.vue` | 重写（保留数据加载与空态） |
 | `frontend/src/components/charts/HBarChart.vue` | 小改：可选 selectable/select |
-| `frontend/src/tests/treemap.spec.ts` | 新增：squarify 纯函数测试 |
+| `frontend/src/tests/treemap.spec.ts` | 新增：纵向 strip 纯函数测试（几何不变量 + 列分组/流向） |
 | `frontend/src/tests/tag-stats-colors.spec.ts` | 新增：配色映射纯函数测试 |
 | `frontend/src/tests/tag-treemap.spec.ts` | 新增：树图组件测试 |
 | `frontend/src/tests/tag-drilldown-modal.spec.ts` | 新增：上浮层测试 |

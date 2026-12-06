@@ -4,7 +4,11 @@
 
 **Goal:** 概览页「标签分布」面板改为「组成图（一级 treemap）/ 条形图（降序）」双视图，点击一级元素上浮二级 treemap 模态层。
 
-**Architecture:** 纯 TS squarify 算法（百分比坐标，无 DOM 依赖）+ 手写 HTML div 渲染，零新依赖；共享类型/配色抽到 `tagStats.ts`；浮层焦点管理复用现有 `useDialogFocus`。后端与接口契约零改动。
+**Architecture:** 纯 TS 纵向 strip treemap 算法（百分比坐标，无 DOM 依赖）+ 手写 HTML div 渲染，零新依赖；共享类型/配色抽到 `tagStats.ts`；浮层焦点管理复用现有 `useDialogFocus`。后端与接口契约零改动。
+
+> **实施期变更（2026-12-06，下文 Task 原文保留作决策记录）：**
+> 1. commit 601cf49 — tab 顺序与默认视图改为「条形图（默认）/ 组成图」。
+> 2. commit 0646815 — Task 1 的 `squarify` 已被 `verticalStrip` 替换（同文件同接口，`treemap.spec.ts` 同步换算法并加列分组/流向测试）。真实库实测 squarify 在宽容器最差宽高比 127:1，纵向 strip 降至 9.5:1 且严格列向保序；详见 spec 文首「实施期变更」。
 
 **Tech Stack:** Vue 3 `<script setup>` + TypeScript、UnoCSS、vitest + @vue/test-utils（jsdom）、现有 `ChartTooltip` / `HBarChart` / `useDialogFocus`。
 
