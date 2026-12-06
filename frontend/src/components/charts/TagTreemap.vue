@@ -64,7 +64,7 @@
 
 <script setup lang="ts">
 import { computed, ref } from "vue"
-import { squarify, type TreemapRect } from "../../utils/treemap"
+import { verticalStrip, type TreemapRect } from "../../utils/treemap"
 import type { TreemapCell } from "./tagStats"
 import ChartTooltip from "./ChartTooltip.vue"
 
@@ -85,10 +85,10 @@ const emit = defineEmits<{ (e: "select", name: string): void }>()
 const hoveredName = ref<string | null>(null)
 const mouse = ref({ x: 0, y: 0 })
 
-// 调用方保证 items 已按 count 降序；squarify 本身不排序（见 utils/treemap.ts）
+// 调用方保证 items 已按 count 降序；verticalStrip 本身不排序（见 utils/treemap.ts）
 const rects = computed<(TreemapRect & { color: string })[]>(() => {
   const colorByName = new Map(props.items.map((i) => [i.name, i.color]))
-  return squarify(props.items).map((r) => ({
+  return verticalStrip(props.items).map((r) => ({
     ...r,
     color: colorByName.get(r.name) ?? "rgb(var(--color-ink-muted))",
   }))

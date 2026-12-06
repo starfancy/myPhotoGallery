@@ -1,6 +1,9 @@
 /**
- * squarified treemap 布局（Bruls/Huijing/van Wijk）。
+ * 纵向 strip treemap 布局（Bederson/Shneiderman/Wattenberg strip 算法的纵向版）。
  * 纯函数、无 DOM 依赖；以 100×100 虚拟容器计算，输出坐标可直接作为 CSS 百分比。
+ * 列从左到右排布，列内单元格自上而下严格按输入顺序堆叠；每列宽度由
+ * 「加入下一项是否改善列内最差宽高比」决定。宽容器（如概览页 h-72 面板）下
+ * 实测宽高比远优于 squarified：小类被收进末列堆叠而非各自成细竖条。
  * 输入需已按 count 降序；count<=0 的项被过滤，函数本身不排序。
  */
 
@@ -17,18 +20,11 @@ export interface TreemapRect extends TreemapInput {
   h: number
 }
 
-interface Box {
-  x: number
-  y: number
-  w: number
-  h: number
-}
-
 interface Cell extends TreemapInput {
   area: number
 }
 
-export function squarify(
+export function verticalStrip(
   items: TreemapInput[],
   w = 100,
   h = 100,
@@ -37,80 +33,66 @@ export function squarify(
   if (positive.length === 0) return []
 
   const total = positive.reduce((s, i) => s + i.count, 0)
-  const cells: Cell[] = positive.map((i) => ({
+  const queue: Cell[] = positive.map((i) => ({
     ...i,
     area: (i.count / total) * w * h,
   }))
 
   const out: TreemapRect[] = []
-  let box: Box = { x: 0, y: 0, w, h }
-  let row: Cell[] = []
-  let queue = [...cells]
+  let x = 0
 
-  // 行内最差宽高比（>=1）；空行返回 Infinity，保证第一个元素总能入组
-  function worstRatio(rowCells: Cell[], side: number): number {
-    if (rowCells.length === 0) return Infinity
-    const sum = rowCells.reduce((s, c) => s + c.area, 0)
-    let rMax = 0
-    let rMin = Infinity
-    for (const c of rowCells) {
-      const r = (side * side * c.area) / (sum * sum)
-      rMax = Math.max(rMax, r)
-      rMin = Math.min(rMin, r)
-    }
-    return Math.max(rMax, 1 / rMin)
-  }
+  // 列宽 = 列内总面积 / 容器高度（列始终通高）
+  const colWidth = (col: Cell[]) =>
+    col.reduce((s, c) => s + c.area, 0) / h
 
-  // 把一行落地为条带；isFinal 时条带直接吃满剩余容器（吸收浮点接缝）
-  function layoutRow(rowCells: Cell[], b: Box, isFinal: boolean): Box {
-    const sum = rowCells.reduce((s, c) => s + c.area, 0)
-    // 注意：正方形容器（w===h）走纵向条带分支，保证 75/25 等用例按宽度切分
-    if (b.w > b.h) {
-      // 横向条带（最短边是高）：条带厚度 = 行总面积 / 条带长度
-      const stripH = isFinal ? b.h : sum / b.w
-      let cx = b.x
-      rowCells.forEach((c, idx) => {
-        // 行内最后一块贴齐条带右边缘，避免累计浮点误差留缝
-        const cw =
-          idx === rowCells.length - 1 ? b.x + b.w - cx : c.area / stripH
-        out.push({ name: c.name, count: c.count, x: cx, y: b.y, w: cw, h: stripH })
-        cx += cw
-      })
-      return { x: b.x, y: b.y + stripH, w: b.w, h: b.h - stripH }
+  // 列内最差宽高比（>=1）
+  const worstRatio = (col: Cell[], cw: number): number => {
+    let worst = 0
+    for (const c of col) {
+      const ch = c.area / cw
+      worst = Math.max(worst, cw / ch, ch / cw)
     }
-    // 纵向条带（最短边是宽）
-    const stripW = isFinal ? b.w : sum / b.h
-    let cy = b.y
-    rowCells.forEach((c, idx) => {
-      const ch =
-        idx === rowCells.length - 1 ? b.y + b.h - cy : c.area / stripW
-      out.push({ name: c.name, count: c.count, x: b.x, y: cy, w: stripW, h: ch })
-      cy += ch
-    })
-    return { x: b.x + stripW, y: b.y, w: b.w - stripW, h: b.h }
+    return worst
   }
 
   while (queue.length > 0) {
-    const side = Math.min(box.w, box.h)
-    const candidate = queue[0]
-    if (
-      worstRatio(row, side) >= worstRatio([...row, candidate], side)
-    ) {
-      row.push(candidate)
-      queue = queue.slice(1)
-    } else {
-      box = layoutRow(row, box, false)
-      row = []
+    let col: Cell[] = [queue[0]]
+    let cw = colWidth(col)
+    let best = worstRatio(col, cw)
+    let i = 1
+    // 入列能改善（或持平）最差宽高比就继续吞并，持平也吞并以减少列数
+    while (i < queue.length) {
+      const trial = [...col, queue[i]]
+      const trialW = colWidth(trial)
+      const trialRatio = worstRatio(trial, trialW)
+      if (trialRatio <= best) {
+        col = trial
+        cw = trialW
+        best = trialRatio
+        i++
+      } else {
+        break
+      }
     }
-  }
-  if (row.length > 0) layoutRow(row, box, true)
 
-  // 浮点兜底：把 ±1e-6 级的越界夹回边界
-  return out.map((r) => ({
+    let cy = 0
+    col.forEach((c, idx) => {
+      // 列内最后一块吃满剩余高度，吸收累计浮点误差，保证底边贴齐
+      const ch = idx === col.length - 1 ? h - cy : c.area / cw
+      out.push({ name: c.name, count: c.count, x, y: cy, w: cw, h: ch })
+      cy += ch
+    })
+
+    x += cw
+    queue.splice(0, col.length)
+  }
+
+  // 浮点兜底：把 ±1e-6 级的越界夹回边界；最后一列宽度贴齐容器右缘
+  return out.map((r, idx) => ({
     ...r,
     x: snap(r.x),
     y: snap(r.y),
-    w: snap(r.w),
+    w: idx === out.length - 1 ? snap(w - r.x) : snap(r.w),
     h: snap(r.h),
   }))
 }
