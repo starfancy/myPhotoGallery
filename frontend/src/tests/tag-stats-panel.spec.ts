@@ -48,9 +48,34 @@ async function mountPanel() {
 describe("TagStatsPanel", () => {
   beforeEach(() => { vi.unstubAllGlobals() })
 
-  it("默认组成图视图：单元格按 count 降序，标题显示总数", async () => {
+  it("默认条形图视图：HBarChart 按 count 降序渲染，标题显示总数", async () => {
     mockStats()
     const w = await mountPanel()
+    const tabs = w.findAll('[role="tab"]')
+    // 条形图 tab 排在第一位且默认选中
+    expect(tabs[0].text()).toContain("条形图")
+    expect(tabs[0].attributes("aria-selected")).toBe("true")
+    expect(tabs[1].text()).toContain("组成图")
+    expect(tabs[1].attributes("aria-selected")).toBe("false")
+    // 默认不渲染树图
+    expect(w.findAll('[data-testid="treemap-cell"]')).toHaveLength(0)
+    const fills = w.findAll('[data-testid="bar-fill"]')
+    expect(fills).toHaveLength(3)
+    const rows = w.findAll("li").map((li) => li.text())
+    expect(rows[0]).toContain("自然风光")
+    expect(rows[1]).toContain("人物")
+    expect(rows[2]).toContain("食物")
+    expect(w.text()).toContain("共 450 张已打标")
+  })
+
+  it("切换到组成图：treemap 降序渲染且条形图隐藏，aria-selected 正确", async () => {
+    mockStats()
+    const w = await mountPanel()
+    const tabs = w.findAll('[role="tab"]')
+    await tabs[1].trigger("click")
+    await flushPromises()
+
+    expect(w.findAll('[data-testid="bar-fill"]')).toHaveLength(0)
     const cells = w.findAll('[data-testid="treemap-cell"]')
     // 只有 TagTreemap 的真实 button 携带该 testid（无隐藏 shim）
     expect(cells).toHaveLength(3)
@@ -61,29 +86,16 @@ describe("TagStatsPanel", () => {
     expect(labels[2]).toContain("食物")
     // 大格的可见文字仍正常渲染
     expect(cells[0].text()).toContain("自然风光")
-    expect(w.text()).toContain("共 450 张已打标")
-  })
-
-  it("切换到条形图：HBarChart 行降序渲染且树图隐藏，aria-selected 正确", async () => {
-    mockStats()
-    const w = await mountPanel()
-    const tabs = w.findAll('[role="tab"]')
-    expect(tabs[0].attributes("aria-selected")).toBe("true")
-    await tabs[1].trigger("click")
-    await flushPromises()
-
-    expect(w.findAll('[data-testid="treemap-cell"]')).toHaveLength(0)
-    const fills = w.findAll('[data-testid="bar-fill"]')
-    expect(fills).toHaveLength(3)
-    const rows = w.findAll("li").map((li) => li.text())
-    expect(rows[0]).toContain("自然风光")
-    expect(rows[2]).toContain("食物")
     expect(w.findAll('[role="tab"]')[1].attributes("aria-selected")).toBe("true")
+    expect(w.findAll('[role="tab"]')[0].attributes("aria-selected")).toBe("false")
   })
 
   it("组成图点击一级单元格：上浮层显示该类二级分布，✕ 可关闭", async () => {
     mockStats()
     const w = await mountPanel()
+    // 默认已是条形图，先切到组成图
+    await w.findAll('[role="tab"]')[1].trigger("click")
+    await flushPromises()
     await w.findAll('[data-testid="treemap-cell"]')[0].trigger("click")
     await flushPromises()
 
@@ -101,8 +113,7 @@ describe("TagStatsPanel", () => {
   it("条形图点击行：同一上浮层打开并显示对应二级", async () => {
     mockStats()
     const w = await mountPanel()
-    await w.findAll('[role="tab"]')[1].trigger("click")
-    await flushPromises()
+    // 默认就是条形图视图，直接点行
     await w.findAll("li button")[0].trigger("click")
     await flushPromises()
 

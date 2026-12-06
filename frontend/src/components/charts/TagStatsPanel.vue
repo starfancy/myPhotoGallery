@@ -1,8 +1,8 @@
 <script setup lang="ts">
 /**
- * 标签分布面板（概览页）：组成图（一级 treemap）/ 条形图 双视图。
+ * 标签分布面板（概览页）：条形图 / 组成图（一级 treemap）双视图，默认条形图。
  * 一级在前端按 count 降序（后端保持 HIERARCHY 顺序供 SceneFilter 使用）；
- * 点击一级矩形或条形行，上浮该类二级 treemap。数据来自 /api/tags/stats。
+ * 点击条形行或一级矩形，上浮该类二级 treemap。数据来自 /api/tags/stats。
  */
 import { computed, onMounted, ref } from "vue"
 import { apiGet } from "../../api"
@@ -19,7 +19,7 @@ import {
 
 const majors = ref<MajorGroup[]>([])
 const loading = ref(true)
-const view = ref<"treemap" | "bar">("treemap")
+const view = ref<"treemap" | "bar">("bar")
 const drillMajor = ref<MajorGroup | null>(null)
 const drillColor = ref<MajorColor>({ n: 1, alpha: 1 })
 
@@ -83,20 +83,20 @@ function openDrill(name: string) {
            class="ml-auto inline-flex items-center gap-1 rounded-lg bg-surface-2 p-0.5 text-xs">
         <button type="button"
                 role="tab"
-                :aria-selected="view === 'treemap'"
-                class="rounded-md px-3 py-1 transition-colors"
-                :class="view === 'treemap'
-                  ? 'bg-surface-3 font-medium text-ink shadow-sm'
-                  : 'text-ink-2 hover:text-ink'"
-                @click="view = 'treemap'">组成图</button>
-        <button type="button"
-                role="tab"
                 :aria-selected="view === 'bar'"
                 class="rounded-md px-3 py-1 transition-colors"
                 :class="view === 'bar'
                   ? 'bg-surface-3 font-medium text-ink shadow-sm'
                   : 'text-ink-2 hover:text-ink'"
                 @click="view = 'bar'">条形图</button>
+        <button type="button"
+                role="tab"
+                :aria-selected="view === 'treemap'"
+                class="rounded-md px-3 py-1 transition-colors"
+                :class="view === 'treemap'
+                  ? 'bg-surface-3 font-medium text-ink shadow-sm'
+                  : 'text-ink-2 hover:text-ink'"
+                @click="view = 'treemap'">组成图</button>
       </div>
     </div>
 
@@ -105,18 +105,18 @@ function openDrill(name: string) {
       暂无已打标图片（用 <code>myphoto tag run</code> 打标后显示）
     </div>
     <template v-else>
-      <TagTreemap v-if="view === 'treemap'"
-                  title="一级标签分布"
-                  :items="treemapCells"
-                  :total="totalTagged"
-                  selectable
-                  @select="openDrill" />
-      <HBarChart v-else
+      <HBarChart v-if="view === 'bar'"
                  title="一级标签分布"
                  :items="barItems"
                  :total="totalTagged"
                  selectable
                  @select="openDrill" />
+      <TagTreemap v-else
+                  title="一级标签分布"
+                  :items="treemapCells"
+                  :total="totalTagged"
+                  selectable
+                  @select="openDrill" />
     </template>
 
     <TagDrilldownModal
