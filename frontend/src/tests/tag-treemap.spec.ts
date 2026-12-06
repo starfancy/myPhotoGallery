@@ -39,6 +39,44 @@ describe("TagTreemap", () => {
     expect(w.findAll('[data-testid="treemap-cell"]')).toHaveLength(3)
   })
 
+  // 真实库分布（2923 张/9 类）：verticalStrip 下列分组为 2/2/5
+  const REAL_SHAPE: TreemapCell[] = [
+    { name: "城市建筑", count: 1225, color: "rgb(1 1 1)" },
+    { name: "植物花卉", count: 671, color: "rgb(2 2 2)" },
+    { name: "自然风光", count: 553, color: "rgb(3 3 3)" },
+    { name: "人物", count: 265, color: "rgb(4 4 4)" },
+    { name: "室内家居", count: 124, color: "rgb(5 5 5)" },
+    { name: "食物", count: 51, color: "rgb(6 6 6)" },
+    { name: "宠物动物", count: 22, color: "rgb(7 7 7)" },
+    { name: "文档截图", count: 6, color: "rgb(8 8 8)" },
+    { name: "交通工具", count: 6, color: "rgb(9 9 9)" },
+  ]
+
+  it("字号按列分三级：第一列最大、第二列次之、第三列及以后最小", () => {
+    const w = mountChart({ items: REAL_SHAPE, total: 2923 })
+    const cells = w.findAll('[data-testid="treemap-cell"]')
+    // 名称行：text-base / text-sm / text-xs
+    expect(cells[0].findAll("span")[0].classes()).toContain("text-base")
+    expect(cells[2].findAll("span")[0].classes()).toContain("text-sm")
+    expect(cells[4].findAll("span")[0].classes()).toContain("text-xs")
+    // 数字行同步分级：text-sm / text-xs / text-[10px]
+    expect(cells[0].findAll("span")[1].classes()).toContain("text-sm")
+    expect(cells[2].findAll("span")[1].classes()).toContain("text-xs")
+    expect(cells[4].findAll("span")[1].classes()).toContain("text-[10px]")
+  })
+
+  it("方块高度低于阈值时隐藏文字；高而窄的块不受旧宽度规则影响仍显示", () => {
+    const w = mountChart({ items: REAL_SHAPE, total: 2923 })
+    const cells = w.findAll('[data-testid="treemap-cell"]')
+    // 室内家居：窄（约 7% 宽）但高（约 59%）→ 仍显示
+    expect(cells[4].text()).toContain("室内家居")
+    // 宠物动物：高约 10%，仍在阈值之上
+    expect(cells[6].text()).toContain("宠物动物")
+    // 最后两个 6 张的类：高度约 2.8% → 隐藏文字（信息走 tooltip 与 sr-only 表）
+    expect(cells[7].text().trim()).toBe("")
+    expect(cells[8].text().trim()).toBe("")
+  })
+
   it("极小单元格不渲染内部文字（信息交给 tooltip 与 sr-only）", () => {
     const items: TreemapCell[] = [
       { name: "大类", count: 990, color: "rgb(1 1 1)" },

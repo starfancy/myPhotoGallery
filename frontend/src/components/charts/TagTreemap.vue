@@ -26,9 +26,11 @@
         @mouseenter="hoveredName = r.name"
       >
         <template v-if="showLabel(r)">
-          <span class="max-w-full truncate text-xs font-medium text-white"
+          <span class="max-w-full truncate font-medium text-white"
+                :class="NAME_SIZE[tierOf(r)]"
                 style="text-shadow: 0 1px 2px rgb(0 0 0 / 0.45)">{{ r.name }}</span>
-          <span class="mt-0.5 max-w-full truncate text-[11px] tabular-nums text-white/90"
+          <span class="mt-0.5 max-w-full truncate tabular-nums text-white/90"
+                :class="COUNT_SIZE[tierOf(r)]"
                 style="text-shadow: 0 1px 2px rgb(0 0 0 / 0.45)">{{ r.count.toLocaleString() }}</span>
         </template>
       </component>
@@ -111,9 +113,29 @@ function cellStyle(r: TreemapRect & { color: string }): Record<string, string> {
   }
 }
 
-// 面积过小或边太窄的格子不渲染文字，内容交给 tooltip 与 sr-only 表
+// verticalStrip 同列矩形的 x 是同一个浮点值；按 x 首次出现顺序给列排名（0 起）
+const columnRank = computed<Map<number, number>>(() => {
+  const m = new Map<number, number>()
+  for (const r of rects.value) {
+    if (!m.has(r.x)) m.set(r.x, m.size)
+  }
+  return m
+})
+
+// 三级字号：第 1 列最大、第 2 列次之、第 3 列及以后统一最小
+const NAME_SIZE = ["text-base", "text-sm", "text-xs"] as const
+const COUNT_SIZE = ["text-sm", "text-xs", "text-[10px]"] as const
+
+function tierOf(r: TreemapRect): number {
+  return Math.min(columnRank.value.get(r.x) ?? 0, NAME_SIZE.length - 1)
+}
+
+// 高度低于 8%（h-72 容器约 23px）的扁块隐藏文字；宽度低于 4% 的细条即使够高也放不下，
+// 一并隐藏。信息交给 tooltip 与 sr-only 表。
+const MIN_LABEL_H = 8
+const MIN_LABEL_W = 4
 function showLabel(r: TreemapRect): boolean {
-  return r.w >= 12 && r.h >= 10 && r.w * r.h >= 9
+  return r.h >= MIN_LABEL_H && r.w >= MIN_LABEL_W
 }
 
 function pct(count: number): number {
