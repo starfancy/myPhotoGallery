@@ -509,7 +509,7 @@ def test_trash_thumb_supports_multiple_sizes(admin_client):
     c.delete(f"/api/images/{image_id}")
     t = c.portal.call(_list_trash, app)[0]
 
-    for size in (200, 400, 1600):
+    for size in (200, 400, 600, 1600):
         r = c.get(f"/api/trash/{t.id}/thumb", params={"size": size})
         assert r.status_code == 200, f"size {size}: {r.text}"
 

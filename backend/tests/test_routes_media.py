@@ -79,6 +79,13 @@ def test_thumb_rejects_bad_size(env):
     assert r.status_code == 400
 
 
+def test_thumb_serves_600_size(env):
+    c, _, sha1 = env
+    r = c.get(f"/api/thumb/{sha1}", params={"size": 600})
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "image/jpeg"
+
+
 def test_thumb_unknown_sha1_404(env):
     c, _, _ = env
     r = c.get("/api/thumb/deadbeef", params={"size": 200})

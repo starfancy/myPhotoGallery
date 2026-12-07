@@ -64,7 +64,19 @@ async def test_unidentifiable_source_raises(tmp_path):
 
 
 def test_allowed_sizes_frozen():
-    assert 200 in ALLOWED_SIZES and 400 in ALLOWED_SIZES and 1600 in ALLOWED_SIZES
+    assert 200 in ALLOWED_SIZES and 400 in ALLOWED_SIZES and 600 in ALLOWED_SIZES and 1600 in ALLOWED_SIZES
+
+
+async def test_ensure_creates_600_thumb(tmp_path):
+    # 网格页 600 档：最长边缩到 600，800×600 源 → 600×450
+    src = tmp_path / "in.jpg"
+    _jpg(src, size=(800, 600))
+    gen = ThumbnailGenerator(tmp_path / "cache")
+    out = await gen.ensure("abc123", 600, str(src), is_raw=False)
+    assert out.name == "600.jpg"
+    with PILImage.open(out) as im:
+        assert im.size == (600, 450)
+        assert max(im.size) <= 600
 
 
 async def test_thumbnail_applies_exif_orientation(tmp_path):

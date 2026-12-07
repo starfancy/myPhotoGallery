@@ -75,6 +75,14 @@ describe("JustifiedGrid", () => {
     expect(w.emitted().open?.[0]).toEqual([1])
   })
 
+  it("hands each cell its scaled width as the img slot width", async () => {
+    // 两张 4:3 落同一末行：行高 200，scaledW = 4/3*200 = 266.67 → 向上取整 267
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1376)
+    const w = await mountGrid("viewer")
+    expect(w.findAll("img").map((i) => i.attributes("sizes"))).toEqual(["267px", "267px"])
+    vi.restoreAllMocks()
+  })
+
   it("emits menuAction 'delete' after opening menu and clicking the item", async () => {
     const w = await mountGrid("admin")
     const menuBtn = w.findAll('button[aria-label^="更多操作"]')[1]

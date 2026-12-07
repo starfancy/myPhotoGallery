@@ -15,6 +15,7 @@
                  :scene-major="itemById.get(cell.id)?.scene_major ?? null"
                  :scene-minor="itemById.get(cell.id)?.scene_minor ?? null"
                  :cell-style="{ width: `${cell.scaledW}px`, height: `${cell.scaledH}px` }"
+                 :slot-width="cell.scaledW"
                  :badge="badgeFor ? badgeFor(itemById.get(cell.id)!) ?? undefined : undefined"
                  @activate="onCellClick(cell.id)"
                  @toggle-select="toggleSelect(cell.id)"

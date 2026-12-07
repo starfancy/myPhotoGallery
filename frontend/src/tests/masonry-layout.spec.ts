@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest"
 import {
+  MASONRY_MAX_CELL_SPAN,
   MASONRY_MAX_COLUMNS,
+  MASONRY_MAX_COLUMN_WIDTH,
   MASONRY_MIN_COLUMNS,
+  MASONRY_ROW_UNIT,
   masonryColumns,
   masonryLayout,
 } from "../utils/layout"
@@ -63,5 +66,28 @@ describe("masonryLayout", () => {
     const laid = masonryLayout([], 1000, 8)
     expect(laid.items).toEqual([])
     expect(laid.columns).toBe(3)
+  })
+
+  it("caps column width at 600px on very wide containers", () => {
+    // 4K 容器自然列宽约 620px，必须压到 600 封顶
+    const laid = masonryLayout([{ w: 3, h: 2 }], 3816, 16)
+    expect(laid.columns).toBe(MASONRY_MAX_COLUMNS)
+    expect(laid.columnWidth).toBeLessThanOrEqual(MASONRY_MAX_COLUMN_WIDTH)
+    expect(laid.columnWidth).toBe(MASONRY_MAX_COLUMN_WIDTH)
+  })
+
+  it("keeps the natural column width when the container is not wide enough to hit the cap", () => {
+    // 1400 视口容器 1376：4 列自然列宽 332，封顶不应介入
+    const laid = masonryLayout([{ w: 3, h: 2 }], 1376, 16)
+    expect(laid.columnWidth).toBe((1376 - 16 * (laid.columns - 1)) / laid.columns)
+    expect(laid.columnWidth).toBeLessThan(MASONRY_MAX_COLUMN_WIDTH)
+  })
+
+  it("caps the span of an extreme portrait cell so its rendered box stays within 600px height", () => {
+    const laid = masonryLayout([{ w: 1, h: 100 }], 3816, 16)
+    const span = laid.items[0].span
+    expect(span).toBeLessThanOrEqual(MASONRY_MAX_CELL_SPAN)
+    // 跨 K 条轨道实际占 K*unit + (K-1)*gap，必须严格 ≤ 600
+    expect(span * MASONRY_ROW_UNIT + (span - 1) * 16).toBeLessThanOrEqual(600)
   })
 })

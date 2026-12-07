@@ -10,8 +10,8 @@
             @touchend="onTouchEnd"
             @touchmove="onTouchEnd">
       <img :src="`/api/thumb/${sha1}?size=400`"
-           :srcset="`/api/thumb/${sha1}?size=200 200w, /api/thumb/${sha1}?size=400 400w`"
-           sizes="(max-width: 640px) 200px, 400px"
+           :srcset="`/api/thumb/${sha1}?size=200 200w, /api/thumb/${sha1}?size=400 400w, /api/thumb/${sha1}?size=600 600w`"
+           :sizes="sizesAttr"
            loading="lazy"
            :alt="filename"
            class="h-full w-full object-cover" />
@@ -94,12 +94,27 @@ const props = defineProps<{
   cellStyle?: Record<string, string | number>
   /** 搜索结果：所在目录小字（posix 目录路径）；root 图片与普通浏览不传 */
   badge?: string
+  /**
+   * 该格实际渲染宽度（px），用于 img sizes 精确选档：
+   * 浏览器按 槽宽×DPR 在 200/400/600 候选里挑最小够用项。
+   * 不传（或 ≤0）时退回静态保守槽宽，兼容未透传布局宽度的消费方。
+   */
+  slotWidth?: number
 }>()
 
 const sceneLabel = computed(() => {
   if (!props.sceneMajor) return ""
   return props.sceneMinor ? `${props.sceneMajor}/${props.sceneMinor}` : props.sceneMajor
 })
+
+/** 静态兜底：手机小槽 200，其余按旧惯例声明 400（无动态槽宽时的保守值） */
+const FALLBACK_SIZES = "(max-width: 640px) 200px, 400px"
+
+const sizesAttr = computed(() =>
+  props.slotWidth && props.slotWidth > 0
+    ? `${Math.ceil(props.slotWidth)}px`
+    : FALLBACK_SIZES,
+)
 
 const emit = defineEmits<{
   (e: "activate"): void

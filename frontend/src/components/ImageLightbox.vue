@@ -501,7 +501,7 @@ async function openHistPanel() {
     return
   }
   renderHistPanel(it.id, null, null)
-  // 采样源：用 400 缩图（后端 ALLOWED_SIZES = {200, 400, 1600}）。
+  // 采样源：用 400 缩图（后端 ALLOWED_SIZES = {200, 400, 600, 1600}）。
   // 计算成本约 5–10ms；桶分布和 1600 版本几乎一致，视觉上肉眼看不出差别。
   const url = `/api/thumb/${it.sha1}?size=400`
   histAbort?.abort()

@@ -11,7 +11,8 @@ from myphoto.imaging.decode import ImageDecodeError, load_pil_image
 
 log = logging.getLogger("myphoto.thumbnails")
 
-ALLOWED_SIZES: frozenset[int] = frozenset({200, 400, 1600})
+# 200/400/600 供网格缩略图按槽宽自选（600 与排版 CELL_MAX_EDGE 对齐）；1600 为灯箱专用
+ALLOWED_SIZES: frozenset[int] = frozenset({200, 400, 600, 1600})
 
 
 class ThumbnailError(Exception):

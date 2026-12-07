@@ -13,6 +13,7 @@
                  :scene-major="itemById.get(cell.id)?.scene_major ?? null"
                  :scene-minor="itemById.get(cell.id)?.scene_minor ?? null"
                  :cell-style="{ gridRow: `span ${cell.span}` }"
+                 :slot-width="layout.columnWidth"
                  :badge="badgeFor ? badgeFor(itemById.get(cell.id)!) ?? undefined : undefined"
                  @activate="onCellClick(cell.id)"
                  @toggle-select="toggleSelect(cell.id)"
@@ -91,14 +92,22 @@ const layout = computed(() => {
   return masonryLayout(input, width.value, gap)
 })
 
-const gridStyle = computed<Record<string, string>>(() => ({
-  display: "grid",
-  gridTemplateColumns: `repeat(${layout.value.columns}, 1fr)`,
-  gridAutoRows: `${MASONRY_ROW_UNIT}px`,
-  // 先行后列顺序放置；dense 让浏览器回填高处图片留下的空隙
-  gridAutoFlow: "row dense",
-  gap: `${gap}px`,
-}))
+const gridStyle = computed<Record<string, string>>(() => {
+  // 列宽封顶 600 后，超宽屏内容窄于容器：maxWidth 限定网格实际占位，
+  // margin auto 居中、两侧留白；普通宽度下 maxWidth ≥ 容器宽，无视觉影响
+  const maxWidth =
+    layout.value.columns * layout.value.columnWidth + gap * (layout.value.columns - 1)
+  return {
+    display: "grid",
+    gridTemplateColumns: `repeat(${layout.value.columns}, 1fr)`,
+    gridAutoRows: `${MASONRY_ROW_UNIT}px`,
+    // 先行后列顺序放置；dense 让浏览器回填高处图片留下的空隙
+    gridAutoFlow: "row dense",
+    gap: `${gap}px`,
+    maxWidth: `${maxWidth}px`,
+    margin: "0 auto",
+  }
+})
 
 // ---------- selection ----------
 
