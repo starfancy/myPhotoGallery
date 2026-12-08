@@ -10,7 +10,7 @@ from typing import Union
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from myphoto.services.analytics import AnalyticsCache
 from myphoto.services.audit import purge_expired as purge_audit_expired
@@ -47,6 +47,17 @@ def build_app(config_path: Union[str, Path, None] = None) -> FastAPI:
         if created and pw:
             # printed once to stdout so operator can grab it
             print(f"[myphoto] initial admin created. username=admin password={pw}", flush=True)
+        # SQLite 运行期地板守卫：时间线聚合依赖 strftime 的 unixepoch 修饰符
+        # （≥ 3.38.0）。旧版静默返回 NULL 会让时间线整体为空，故校验失败直接
+        # 抛出中止启动，不吞异常、不回退。
+        from myphoto.services.timeline import ensure_sqlite_unixepoch_supported
+
+        async with sm() as session:
+            sqlite_version = (
+                await session.execute(text("SELECT sqlite_version()"))
+            ).scalar_one()
+        ensure_sqlite_unixepoch_supported(sqlite_version)
+        log.info("startup sqlite version check passed: %s", sqlite_version)
         # 智能打标（tags upgrade Phase 1）：enabled && scan_on_import && 模型就位
         # 才把 Tagger 传给 Scanner；否则 None → 扫描行为与打标前完全一致。
         # 智能打标：enabled && scan_on_import && 模型/后端就位才传给 Scanner；

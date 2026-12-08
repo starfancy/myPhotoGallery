@@ -150,7 +150,7 @@ import MasonryGrid from "../components/MasonryGrid.vue"
 import GridLayoutSwitch, { type GridLayout } from "../components/GridLayoutSwitch.vue"
 import PaginationBar from "../components/PaginationBar.vue"
 import ImageLightbox from "../components/ImageLightbox.vue"
-import { apiPost, apiDelete, HttpError } from "../api"
+import { apiPost, apiDelete, HttpError, errorMessage } from "../api"
 import { useTimelineStore, PAGE_SIZE, type DayKey, type TimelineImage } from "../stores/timeline"
 import { useAuthStore } from "../stores/auth"
 import { useToastStore } from "../stores/toast"
@@ -434,7 +434,7 @@ async function onBatchDownload() {
     // 浏览器原生下载已接管；无法感知完成，给 1s 防连点窗口
     await new Promise((res) => setTimeout(res, 1000))
   } catch (err) {
-    window.alert(`下载失败：${err instanceof Error ? err.message : "请稍后重试"}`)
+    window.alert(`下载失败：${errorMessage(err, "请稍后重试")}`)
   } finally {
     downloading.value = false
   }

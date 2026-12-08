@@ -57,7 +57,11 @@ files and reading EXIF, without touching originals.
 
 ## Quick start
 
-Requires Python 3.11+ and [pnpm](https://pnpm.io/).
+Requires Python 3.11+ and [pnpm](https://pnpm.io/). SQLite ≥ 3.38.0 is required
+at runtime — the timeline feature relies on strftime's `unixepoch` modifier, and
+the server aborts startup with a clear error on older versions. Official Python
+builds for Windows/macOS bundle a compatible DLL; Linux users need a Python build
+shipping a newer SQLite.
 
 ```bash
 python -m venv .venv

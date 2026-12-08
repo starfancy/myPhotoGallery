@@ -19,6 +19,38 @@ from myphoto.core.models import Gallery, GalleryRoot, Image, User, UserGallery
 PAGE_SIZE = 200
 _CACHE_TTL_SECONDS = 300.0
 _ADMIN_SCOPE_KEY = "admin"
+MIN_SQLITE_VERSION = (3, 38, 0)
+
+
+# ---- 运行环境守卫 ----
+
+def ensure_sqlite_unixepoch_supported(version: str) -> None:
+    """校验 sqlite_version() ≥ 3.38.0。
+
+    build_tree 的 strftime(..., "unixepoch", "localtime") 依赖 3.38.0 才引入的
+    unixepoch 修饰符；旧版 libsqlite 会静默忽略未知修饰符并返回 NULL，导致整棵
+    时间线树为空、全部照片被归入 unknown_count。故在启动时显式拒绝，绝不带病运行。
+    任何无法解析的版本号同样抛 RuntimeError（而不是 ValueError/AttributeError）。
+    """
+    actionable = (
+        "时间线功能依赖 strftime 的 unixepoch 修饰符，需要 SQLite ≥ 3.38.0；"
+        "Windows/macOS 官方 Python 安装包自带兼容 DLL，Linux 用户请升级到内置"
+        "新版 SQLite 的 Python/SQLite 环境。"
+    )
+    try:
+        parts = str(version).strip().split(".")
+        if len(parts) < 3 or any(not p.isdigit() for p in parts[:3]):
+            raise ValueError
+        nums = tuple(int(p) for p in parts[:3])
+    except (TypeError, ValueError):
+        raise RuntimeError(
+            f"无法解析 SQLite 版本号 {version!r}，无法确认时间线功能可用性；{actionable}"
+        ) from None
+    if nums < MIN_SQLITE_VERSION:
+        raise RuntimeError(
+            f"当前 SQLite 版本 {version} 过低（需要 ≥ 3.38.0）：旧版本会静默忽略 "
+            f"strftime 的 unixepoch 修饰符并返回 NULL，时间线将整体为空。{actionable}"
+        )
 
 
 # ---- 授权范围 ----

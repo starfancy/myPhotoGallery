@@ -166,6 +166,31 @@ def test_images_day_boundary_order_and_payload(app_client):
     assert all(it["taken_at"] >= start for it in r2.json()["items"])
 
 
+def test_images_next_midnight_excluded_end_exclusive(app_client):
+    # spec §6 日界排他性：次日零点不入当日，归次日（半开区间 [start, end)）。
+    # 用服务层 day_bounds 的 end 作为次日零点时间戳，本地 datetime 推导保证跨时区成立。
+    from myphoto.services.timeline import day_bounds
+
+    c, app = app_client
+    day = "2024-03-12"
+    start, next_midnight = day_bounds(day)  # end 即本地 2024-03-13 00:00:00
+    c.portal.call(_seed, app, [(
+        "G",
+        [(start, start), (next_midnight, next_midnight)],
+    )])
+
+    body = c.get("/api/timeline/images", params={"date": day}).json()
+    assert body["total"] == 1
+    assert [it["taken_at"] for it in body["items"]] == [start]
+    assert all(it["taken_at"] < next_midnight for it in body["items"])
+
+    # 次日查询：零点照片属于 2024-03-13
+    next_body = c.get("/api/timeline/images",
+                      params={"date": "2024-03-13"}).json()
+    assert next_body["total"] == 1
+    assert next_body["items"][0]["taken_at"] == next_midnight
+
+
 def test_images_unknown_mode_null_only_mtime_desc(app_client):
     c, app = app_client
     start = _day_ts(2024, 3, 12)

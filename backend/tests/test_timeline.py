@@ -1,4 +1,5 @@
 """timeline 服务层：授权范围、日界、签名、树聚合、缓存。"""
+import asyncio
 import time
 from datetime import datetime, timedelta
 
@@ -88,6 +89,20 @@ def test_parse_day_and_bounds_half_open_local_tz():
     for bad in ("", "2024-3-12", "2024-13-01", "2024-02-30", "abc", "2024-03-12x"):
         with pytest.raises(ValueError):
             parse_day(bad)
+
+
+def test_ensure_sqlite_unixepoch_supported_floor():
+    from myphoto.services.timeline import ensure_sqlite_unixepoch_supported
+    # 3.38.0 引入 unixepoch 修饰符：恰好达标与更高版本放行
+    ensure_sqlite_unixepoch_supported("3.38.0")
+    ensure_sqlite_unixepoch_supported("3.50.3")
+    # 低版本抛 RuntimeError（而非静默带病运行）
+    with pytest.raises(RuntimeError):
+        ensure_sqlite_unixepoch_supported("3.37.2")
+    # 畸形输入防御：统一抛 RuntimeError，不漏出 ValueError/AttributeError
+    for bad in ("not-a-version", "3.37", "", "3.38.x", None):
+        with pytest.raises(RuntimeError):
+            ensure_sqlite_unixepoch_supported(bad)
 
 
 async def test_build_tree_nesting_counts_and_unknown(sm):
@@ -225,3 +240,40 @@ async def test_cache_scope_isolation(sm):
     assert sum(y["count"] for y in admin_tree["years"]) == 2
     assert sum(y["count"] for y in viewer_tree["years"]) == 1
     assert len(cache._entries) == 2  # admin 与 viewer 各一条目
+
+
+async def test_cache_concurrent_get_builds_tree_once(sm, monkeypatch):
+    # spec §6.4：并发 get_tree 只允许构建一次（asyncio.Lock 防惊群）。
+    import myphoto.services.timeline as tl
+    from myphoto.services.timeline import TimelineCache
+
+    async with sm() as s:
+        admin = User(username="a", password_hash="x", role="admin",
+                     access_scope="lan_only", enabled=1, created_at=1)
+        s.add(admin)
+        gid, rid, fid = await _mk_gallery(s, "G")
+        start, _ = day_bounds_local(2024, 3, 12)
+        await _mk_image(s, rid, fid, 1, start)
+        await s.commit()
+        admin_id = admin.id
+
+    real_build_tree = tl.build_tree
+    calls = 0
+
+    async def counting_build_tree(session, gallery_ids):
+        nonlocal calls
+        calls += 1
+        # 让出一次事件循环：若缺锁，第二个并发调用会在此期间同样进入构建分支，
+        # 使 calls 确定性地变成 2；有锁时它在 Lock 外等待，命中已建条目。
+        await asyncio.sleep(0)
+        return await real_build_tree(session, gallery_ids)
+
+    monkeypatch.setattr(tl, "build_tree", counting_build_tree)
+
+    cache = TimelineCache()
+    async with sm() as s:
+        admin = await s.get(User, admin_id)
+        payload_a, payload_b = await asyncio.gather(
+            cache.get_tree(sm, admin), cache.get_tree(sm, admin))
+    assert calls == 1
+    assert payload_a == payload_b

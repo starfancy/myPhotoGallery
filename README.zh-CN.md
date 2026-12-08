@@ -53,7 +53,10 @@ Caddy 托管静态资源并把 `/api/*` 反向代理到后端。
 
 ## 快速开始
 
-需要 Python 3.11+ 与 [pnpm](https://pnpm.io/)。
+需要 Python 3.11+ 与 [pnpm](https://pnpm.io/)。运行期 SQLite 需 ≥ 3.38.0
+（时间线功能依赖 `strftime` 的 `unixepoch` 修饰符，版本过低时服务会在启动时
+直接报错中止；Windows/macOS 官方 Python 自带兼容 DLL，Linux 用户请使用内置
+新版 SQLite 的 Python 环境）。
 
 ```bash
 python -m venv .venv
