@@ -10,10 +10,6 @@ from myphoto.main import build_app
 from myphoto.core.models import Folder, Gallery, GalleryRoot, Image
 
 
-def _jpg_dir(tmp_path):
-    return tmp_path / "photos"
-
-
 @pytest.fixture
 def app_client(tmp_path, capsys):
     cfg = tmp_path / "config.toml"
@@ -144,3 +140,79 @@ def test_tree_lan_only_viewer_forbidden_from_public_ip(app_client):
         r = pub.get("/api/timeline/tree")
         assert r.status_code == 403
         assert r.json()["error"]["code"] == "access_scope_violation"
+
+
+def test_images_day_boundary_order_and_payload(app_client):
+    c, app = app_client
+    start = _day_ts(2024, 3, 12)
+    c.portal.call(_seed, app, [(
+        "G",
+        [(start - 1, start - 1), (start, start), (start + 10, start + 10),
+         (start + 5, start + 5)],
+    )])
+    r = c.get("/api/timeline/images", params={"date": "2024-03-12"})
+    assert r.status_code == 200
+    assert r.headers["cache-control"] == "no-store"
+    body = r.json()
+    assert body["page"] == 1 and body["page_size"] == 200
+    assert body["total"] == 3
+    assert [it["taken_at"] for it in body["items"]] == sorted(
+        it["taken_at"] for it in body["items"])
+    item = body["items"][0]
+    assert {"gallery_id", "root_id", "gallery_name", "folder_path"} <= set(item)
+    assert item["folder_path"] == ""
+    # 半开区间：start-1 是本地前一天 23:59:59，不属于当天（任何时区都成立）
+    r2 = c.get("/api/timeline/images", params={"date": "2024-03-12", "page": 1})
+    assert all(it["taken_at"] >= start for it in r2.json()["items"])
+
+
+def test_images_unknown_mode_null_only_mtime_desc(app_client):
+    c, app = app_client
+    start = _day_ts(2024, 3, 12)
+    c.portal.call(_seed, app, [(
+        "G",
+        [(None, 5000), (None, 9000), (start, start), (2 ** 40, 1)],
+    )])
+    r = c.get("/api/timeline/images", params={"unknown": 1})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["total"] == 2  # 只含 IS NULL；越界行不列出
+    assert [it["mtime"] for it in body["items"]] == [9000, 5000]
+    # 树的 unknown_count 仍为 3（NULL 2 + 越界 1）
+    tree = c.get("/api/timeline/tree").json()
+    assert tree["unknown_count"] == 3
+
+
+def test_images_param_validation(app_client):
+    c, _ = app_client
+    assert c.get("/api/timeline/images").status_code == 400
+    assert c.get("/api/timeline/images",
+                 params={"date": "2024-03-12", "unknown": 1}).status_code == 400
+    assert c.get("/api/timeline/images", params={"date": "2024-3-12"}).status_code == 400
+    assert c.get("/api/timeline/images",
+                 params={"date": "2024-13-40"}).status_code == 400
+    assert c.get("/api/timeline/images",
+                 params={"unknown": 1, "page": 0}).status_code in (400, 422)
+
+
+def test_images_pagination_and_scoping(app_client):
+    c, app = app_client
+    start = _day_ts(2024, 3, 12)
+    c.portal.call(_seed, app, [
+        ("G1", [(start + i, start + i) for i in range(3)]),
+        ("G2", [(start + i, start + i) for i in range(2)]),
+    ])
+    r = c.get("/api/timeline/images", params={"date": "2024-03-12"})
+    assert r.json()["total"] == 5
+    g1 = c.get("/api/galleries").json()
+    gid = next(g["id"] for g in g1 if g["name"] == "G1")
+    r = c.post("/api/admin/users", json={
+        "username": "vpuser", "role": "viewer",
+        "access_scope": "remote_allowed", "gallery_ids": [gid],
+    })
+    pw = r.json()["initial_password"]
+    c.post("/api/auth/logout")
+    c.post("/api/auth/login", json={"username": "vpuser", "password": pw})
+    body = c.get("/api/timeline/images", params={"date": "2024-03-12"}).json()
+    assert body["total"] == 3
+    assert {it["gallery_name"] for it in body["items"]} == {"G1"}
