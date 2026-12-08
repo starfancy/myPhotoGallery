@@ -53,5 +53,6 @@ watch(
       el.scrollIntoView({ inline: "center", block: "nearest" })
     }
   },
+  { immediate: true, flush: "post" },
 )
 </script>

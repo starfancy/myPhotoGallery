@@ -42,4 +42,20 @@ describe("TimelineStrip", () => {
     expect(spy).toHaveBeenCalled()
     expect(spy.mock.calls[0][0]).toMatchObject({ inline: "center", block: "nearest" })
   })
+
+  it("挂载时已带 selectedKey 也立即调用 scrollIntoView 居中（深链/重展路径）", async () => {
+    const original = Element.prototype.scrollIntoView
+    const spy = vi.fn()
+    Element.prototype.scrollIntoView = spy
+    try {
+      mount(TimelineStrip, {
+        props: { items: ITEMS, selectedKey: 2024, ariaLabel: "按年选择" },
+      })
+      await flushPromises()
+      expect(spy).toHaveBeenCalled()
+      expect(spy.mock.calls[0][0]).toMatchObject({ inline: "center", block: "nearest" })
+    } finally {
+      Element.prototype.scrollIntoView = original
+    }
+  })
 })
