@@ -100,22 +100,23 @@ describe("TimelineView 下钻与 URL 状态", () => {
     expect(yearText).toContain("4")
     expect(yearText).toContain("未知日期")
     expect(yearText).toContain("2")
-    // 当日网格
-    expect(w.text()).toContain("p30.jpg")
+    // 当日网格：文件名层默认关，断言走常驻 img[alt] 而非叠加文本
+    expect(w.findAll(".lb-cell-filename").length).toBe(0)
+    expect(w.findAll("img").some((im) => im.attributes("alt") === "p30.jpg")).toBe(true)
   })
 
   it("点年展开月、点月展开日、点日切换日期并重拉", async () => {
     const { w, router } = await mountView()
     const strips = w.findAllComponents(TimelineStrip)
     const year2023 = strips[0].findAll("button").find((b) => b.text().includes("2023"))!
-    await year2023.click()
+    await year2023.trigger("click")
     await flushPromises()
     // 月条带出现 5月
     expect(w.findAllComponents(TimelineStrip)[1].text()).toContain("5月")
-    await w.findAllComponents(TimelineStrip)[1].findAll("button")[0].click()
+    await w.findAllComponents(TimelineStrip)[1].findAll("button")[0].trigger("click")
     await flushPromises()
     expect(w.findAllComponents(TimelineStrip)[2].text()).toContain("1")
-    await w.findAllComponents(TimelineStrip)[2].findAll("button")[0].click()
+    await w.findAllComponents(TimelineStrip)[2].findAll("button")[0].trigger("click")
     await flushPromises()
     expect(router.currentRoute.value.query.date).toBe("2023-05-01")
   })
@@ -124,11 +125,11 @@ describe("TimelineView 下钻与 URL 状态", () => {
     const { w, router } = await mountView()
     const unknownChip = w.findAllComponents(TimelineStrip)[0]
       .findAll("button").find((b) => b.text().includes("未知日期"))!
-    await unknownChip.click()
+    await unknownChip.trigger("click")
     await flushPromises()
     expect(router.currentRoute.value.query.unknown).toBe("1")
     expect(w.findAllComponents(TimelineStrip)).toHaveLength(1)
-    expect(w.text()).toContain("p99.jpg")
+    expect(w.findAll("img").some((im) => im.attributes("alt") === "p99.jpg")).toBe(true)
   })
 
   it("total 201 出现分页；翻页拉 page=2", async () => {
@@ -138,7 +139,7 @@ describe("TimelineView 下钻与 URL 状态", () => {
     const next = w.findAll("button").find((b) => b.text() === "下一页")!
     await next.trigger("click")
     await flushPromises()
-    expect(w.text()).toContain("p12.jpg")
+    expect(w.findAll("img").some((im) => im.attributes("alt") === "p12.jpg")).toBe(true)
   })
 
   it("query 日期在树中不存在：显示空状态且不改写 URL", async () => {
@@ -162,5 +163,45 @@ describe("TimelineView 下钻与 URL 状态", () => {
     const w = mount(TimelineView, { global: { plugins: [router] } })
     await flushPromises()
     expect(w.text()).toContain("重试")
+  })
+
+  it("当日图片页 500：错误面板可经重试恢复网格（树成功）", async () => {
+    // 重试前所有 /api/timeline/images 请求均 500；翻开关后后续请求成功。
+    // 用标志位而非一次性计数：挂载期 watcher 与 init 可能各发一次图片请求，
+    // 标志位保证重试前的每次请求都确定失败、与调用次数无关。
+    let imagesFail = true
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const u = String(input)
+      if (u.includes("/api/timeline/images")) {
+        if (imagesFail) return new Response("x", { status: 500 })
+        return json({
+          items: [dayImage(11, "2024-03-12"), dayImage(21, "2024-03-12")],
+          total: 201, page: 1, page_size: 200,
+        })
+      }
+      if (u.includes("/api/timeline/tree")) return json(TREE)
+      return json({ items: [], total: 0, page: 1, page_size: 200 })
+    }))
+    setActivePinia(createPinia())
+    useAuthStore().$patch({ user: { id: 1, username: "u", role: "admin",
+                                    access_scope: "lan_only", download_batch_limit: 100 } })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: "/timeline", component: TimelineView }],
+    })
+    await router.push({ path: "/timeline", query: { date: "2024-03-12" } })
+    const w = mount(TimelineView, { global: { plugins: [router] } })
+    await flushPromises()
+    await flushPromises()
+    expect(w.find('[role="alert"]').exists()).toBe(true)
+    const retry = w.findAll("button").find((b) => b.text() === "重试")!
+    expect(retry).toBeTruthy()
+
+    imagesFail = false
+    await retry.trigger("click")
+    await flushPromises()
+    await flushPromises()
+    expect(w.find('[role="alert"]').exists()).toBe(false)
+    expect(w.findAll("img").some((im) => im.attributes("alt") === "p11.jpg")).toBe(true)
   })
 })

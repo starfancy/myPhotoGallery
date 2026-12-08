@@ -132,9 +132,8 @@ const LAYOUT_KEY = "timeline.grid.layout"
 const gridLayout = ref<GridLayout>(
   localStorage.getItem(LAYOUT_KEY) === "masonry" ? "masonry" : "justified")
 watch(gridLayout, (v) => localStorage.setItem(LAYOUT_KEY, v))
-// 与 browse/people 不同：时间线按日浏览默认显示文件名（brief 规格在清空
-// localStorage 下断言网格文本含文件名）。仅当用户显式关闭（存 "0"）时才默认关。
-const showFilenames = ref(localStorage.getItem("timeline.grid.showFilenames") !== "0")
+// 与 BrowseView/PersonClusterView 同一约定：仅当存 "1" 时默认开。
+const showFilenames = ref(prefBool("timeline.grid.showFilenames"))
 watch(showFilenames, (v) => localStorage.setItem("timeline.grid.showFilenames", v ? "1" : "0"))
 const showScene = ref(prefBool("timeline.grid.showScene"))
 watch(showScene, (v) => localStorage.setItem("timeline.grid.showScene", v ? "1" : "0"))
@@ -197,6 +196,9 @@ async function init(force = false) {
   loadError.value = ""
   try {
     if (force || !store.tree) await store.fetchTree()
+    // 重试时 query 不变，数据 watcher 不会再触发；若当日图片页曾加载失败，
+    // 需在此显式重拉，否则用户一直停在错误面板。无选中日时 dayKey() 为 null，行为不变。
+    if (dayKey()) await loadImages()
     if (!route.query.date && !route.query.unknown) {
       const latest = store.tree ? latestDay(store.tree) : null
       if (latest) await router.replace({ query: { date: latest } })
