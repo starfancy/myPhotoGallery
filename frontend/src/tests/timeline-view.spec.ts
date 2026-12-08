@@ -1,0 +1,166 @@
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import { flushPromises, mount } from "@vue/test-utils"
+import { createMemoryHistory, createRouter } from "vue-router"
+import { createPinia, setActivePinia } from "pinia"
+import TimelineView from "../views/TimelineView.vue"
+import TimelineStrip from "../components/timeline/TimelineStrip.vue"
+import PaginationBar from "../components/PaginationBar.vue"
+import { useAuthStore } from "../stores/auth"
+
+beforeAll(() => {
+  vi.stubGlobal("ResizeObserver", class {
+    observe() {} unobserve() {} disconnect() {}
+  })
+})
+
+const TREE = {
+  years: [
+    { year: 2023, count: 1, months: [
+      { month: 5, count: 1, days: [{ day: 1, count: 1 }] }] },
+    { year: 2024, count: 4, months: [
+      { month: 3, count: 3, days: [{ day: 11, count: 1 }, { day: 12, count: 2 }] },
+      { month: 4, count: 1, days: [{ day: 1, count: 1 }] }] },
+  ],
+  unknown_count: 2,
+}
+
+function dayImage(id: number, date: string, over: Record<string, unknown> = {}) {
+  return {
+    id, filename: `p${id}.jpg`, width: 400, height: 300, sha1: `s${id}`,
+    taken_at: Date.parse(`${date}T01:00:00`) / 1000, size_bytes: 100,
+    mtime: 1700000000, is_raw: false, scene_major: null, scene_minor: null,
+    gallery_id: 7, root_id: 9, gallery_name: "家庭", folder_path: "2024",
+    ...over,
+  }
+}
+
+function json(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  })
+}
+
+async function mountView(startQuery: Record<string, string> = {}) {
+  const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+    const u = String(input)
+    if (u.includes("/api/timeline/tree")) return json(TREE)
+    if (u.includes("unknown=1")) {
+      return json({ items: [dayImage(99, "2024-03-12", { taken_at: null })],
+                    total: 1, page: 1, page_size: 200 })
+    }
+    if (u.includes("date=2024-03-12")) {
+      const page = u.includes("page=2") ? 2 : 1
+      return json({
+        items: [dayImage(10 + page, "2024-03-12"), dayImage(20 + page, "2024-03-12")],
+        total: 201, page, page_size: 200,
+      })
+    }
+    if (u.includes("date=2024-04-01")) {
+      return json({ items: [dayImage(30, "2024-04-01")], total: 1, page: 1, page_size: 200 })
+    }
+    return json({ items: [], total: 0, page: 1, page_size: 200 })
+  })
+  vi.stubGlobal("fetch", fetchFn)
+  setActivePinia(createPinia())
+  const auth = useAuthStore()
+  auth.$patch({ user: { id: 1, username: "u", role: "admin",
+                        access_scope: "lan_only", download_batch_limit: 100 } })
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: "/timeline", component: TimelineView },
+      { path: "/galleries/:gid/r/:rid/:path(.*)*", component: { template: "<div/>" } },
+    ],
+  })
+  await router.push({ path: "/timeline", query: startQuery })
+  localStorage.clear()
+  const w = mount(TimelineView, { global: { plugins: [router] } })
+  await flushPromises()
+  await flushPromises()
+  return { w, router, fetchFn }
+}
+
+describe("TimelineView 下钻与 URL 状态", () => {
+  beforeEach(() => {
+    vi.unstubAllGlobals()
+    vi.stubGlobal("ResizeObserver", class {
+      observe() {} unobserve() {} disconnect() {}
+    })
+    localStorage.clear()
+  })
+
+  it("无 query 时默认选中最近一天并写入 URL，渲染三级条带与计数", async () => {
+    const { w, router } = await mountView()
+    expect(router.currentRoute.value.query.date).toBe("2024-04-01")
+    const strips = w.findAllComponents(TimelineStrip)
+    expect(strips).toHaveLength(3)
+    const yearText = strips[0].text()
+    expect(yearText).toContain("2024")
+    expect(yearText).toContain("4")
+    expect(yearText).toContain("未知日期")
+    expect(yearText).toContain("2")
+    // 当日网格
+    expect(w.text()).toContain("p30.jpg")
+  })
+
+  it("点年展开月、点月展开日、点日切换日期并重拉", async () => {
+    const { w, router } = await mountView()
+    const strips = w.findAllComponents(TimelineStrip)
+    const year2023 = strips[0].findAll("button").find((b) => b.text().includes("2023"))!
+    await year2023.click()
+    await flushPromises()
+    // 月条带出现 5月
+    expect(w.findAllComponents(TimelineStrip)[1].text()).toContain("5月")
+    await w.findAllComponents(TimelineStrip)[1].findAll("button")[0].click()
+    await flushPromises()
+    expect(w.findAllComponents(TimelineStrip)[2].text()).toContain("1")
+    await w.findAllComponents(TimelineStrip)[2].findAll("button")[0].click()
+    await flushPromises()
+    expect(router.currentRoute.value.query.date).toBe("2023-05-01")
+  })
+
+  it("未知日期 chip：写 unknown=1 且收起月/日条带", async () => {
+    const { w, router } = await mountView()
+    const unknownChip = w.findAllComponents(TimelineStrip)[0]
+      .findAll("button").find((b) => b.text().includes("未知日期"))!
+    await unknownChip.click()
+    await flushPromises()
+    expect(router.currentRoute.value.query.unknown).toBe("1")
+    expect(w.findAllComponents(TimelineStrip)).toHaveLength(1)
+    expect(w.text()).toContain("p99.jpg")
+  })
+
+  it("total 201 出现分页；翻页拉 page=2", async () => {
+    const { w } = await mountView({ date: "2024-03-12" })
+    await flushPromises()
+    expect(w.findAllComponents(PaginationBar).length).toBe(1)
+    const next = w.findAll("button").find((b) => b.text() === "下一页")!
+    await next.trigger("click")
+    await flushPromises()
+    expect(w.text()).toContain("p12.jpg")
+  })
+
+  it("query 日期在树中不存在：显示空状态且不改写 URL", async () => {
+    const { w, router } = await mountView({ date: "2020-01-01" })
+    await flushPromises()
+    expect(router.currentRoute.value.query.date).toBe("2020-01-01")
+    expect(w.text()).toContain("没有照片")
+  })
+
+  it("树加载失败显示重试按钮", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () =>
+      new Response("x", { status: 500 })))
+    setActivePinia(createPinia())
+    useAuthStore().$patch({ user: { id: 1, username: "u", role: "admin",
+                                    access_scope: "lan_only", download_batch_limit: 100 } })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: "/timeline", component: TimelineView }],
+    })
+    await router.push("/timeline")
+    const w = mount(TimelineView, { global: { plugins: [router] } })
+    await flushPromises()
+    expect(w.text()).toContain("重试")
+  })
+})
