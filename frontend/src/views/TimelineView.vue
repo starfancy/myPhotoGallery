@@ -357,6 +357,9 @@ async function loadImages() {
 // 深链挂载（?date= / ?unknown=1）时 setup 后没有任何 computed 再变化，
 // 非 immediate 的 watcher 不会触发首页加载；故此处必须 immediate。
 watch([dateQ, unknownQ], () => {
+  // 切换日期/未知态即换上下文：选择集只允许同一天内跨页累积，跨天必须退出选择模式。
+  // immediate 挂载首跳时默认为空，exitSelectionMode 为空操作无副作用。
+  exitSelectionMode()
   page.value = 1
   void loadImages()
 }, { immediate: true })

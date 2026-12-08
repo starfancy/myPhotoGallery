@@ -242,6 +242,24 @@ describe("TimelineView 下钻与 URL 状态", () => {
     expect(JSON.parse((post![1] as RequestInit).body as string)).toEqual({ image_ids: [11] })
   })
 
+  it("切换日期/未知态时退出选择模式并清空选择", async () => {
+    const { w } = await mountView({ date: "2024-03-12" })
+    await flushPromises()
+    const selectBtn = w.findAll("button").find((b) => b.text() === "选择")!
+    await selectBtn.trigger("click")
+    await w.find(".lb-grid-cell button").trigger("click")
+    await flushPromises()
+    expect(w.text()).toContain("已选 1 项")
+    // 同年条带点「未知日期」切换上下文（与未知日期用例同一导航路径）
+    const unknownChip = w.findAllComponents(TimelineStrip)[0]
+      .findAll("button").find((b) => b.text().includes("未知日期"))!
+    await unknownChip.trigger("click")
+    await flushPromises()
+    // 底部浮动工具条与「已选 N 项」一并消失，选择入口按钮回归
+    expect(w.text()).not.toContain("已选")
+    expect(w.findAll("button").some((b) => b.text() === "选择")).toBe(true)
+  })
+
   it("灯箱：打开同步 image query，viewInFolder 跳普通浏览页", async () => {
     const { w, router } = await mountView({ date: "2024-04-01" })
     await flushPromises()
