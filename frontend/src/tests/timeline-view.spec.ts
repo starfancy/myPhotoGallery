@@ -1,4 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import { defineComponent } from "vue"
 import { flushPromises, mount } from "@vue/test-utils"
 import { createMemoryHistory, createRouter } from "vue-router"
 import { createPinia, setActivePinia } from "pinia"
@@ -41,9 +42,24 @@ function json(body: unknown, status = 200) {
   })
 }
 
+// PhotoSwipe 依赖真实 DOM 布局，jsdom 不可用；与 person-cluster-view.spec.ts 同模式打桩
+const LightboxStub = defineComponent({
+  name: "ImageLightbox",
+  props: ["items", "startId", "locationResolver"],
+  emits: ["close", "change", "deleted", "viewInFolder"],
+  template: `<div class="lb-stub" />`,
+})
+
 async function mountView(startQuery: Record<string, string> = {}) {
-  const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+  const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const u = String(input)
+    const method = init?.method ?? "GET"
+    if (method === "POST" && u.includes("/api/download-batch")) {
+      return json({ ticket: "t1", filename: "f.zip", count: 1 })
+    }
+    if (method === "POST" && u.includes("/api/images/batch-delete")) {
+      return json({ deleted: [], failed: [] })
+    }
     if (u.includes("/api/timeline/tree")) return json(TREE)
     if (u.includes("unknown=1")) {
       return json({ items: [dayImage(99, "2024-03-12", { taken_at: null })],
@@ -75,7 +91,9 @@ async function mountView(startQuery: Record<string, string> = {}) {
   })
   await router.push({ path: "/timeline", query: startQuery })
   localStorage.clear()
-  const w = mount(TimelineView, { global: { plugins: [router] } })
+  const w = mount(TimelineView, {
+    global: { plugins: [router], stubs: { ImageLightbox: LightboxStub } },
+  })
   await flushPromises()
   await flushPromises()
   return { w, router, fetchFn }
@@ -203,5 +221,37 @@ describe("TimelineView 下钻与 URL 状态", () => {
     await flushPromises()
     expect(w.find('[role="alert"]').exists()).toBe(false)
     expect(w.findAll("img").some((im) => im.attributes("alt") === "p11.jpg")).toBe(true)
+  })
+
+  it("选择模式：勾选累计并发起批量下载", async () => {
+    const { w, fetchFn } = await mountView({ date: "2024-03-12" })
+    await flushPromises()
+    // 2024-03-12 第 1 页 mock 返回 id 11、21
+    const selectBtn = w.findAll("button").find((b) => b.text() === "选择")!
+    await selectBtn.trigger("click")
+    expect(w.text()).toContain("已选 0 项")
+    await w.find(".lb-grid-cell button").trigger("click")
+    await flushPromises()
+    expect(w.text()).toContain("已选 1 项")
+    const dl = w.findAll("button").find((b) => b.text().includes("下载 ZIP"))!
+    await dl.trigger("click")
+    await flushPromises()
+    const post = fetchFn.mock.calls.find((c) =>
+      String(c[0]).includes("/api/download-batch"))
+    expect(post).toBeTruthy()
+    expect(JSON.parse((post![1] as RequestInit).body as string)).toEqual({ image_ids: [11] })
+  })
+
+  it("灯箱：打开同步 image query，viewInFolder 跳普通浏览页", async () => {
+    const { w, router } = await mountView({ date: "2024-04-01" })
+    await flushPromises()
+    await w.find(".lb-grid-cell button").trigger("click")
+    await flushPromises()
+    expect(router.currentRoute.value.query.image).toBe("30")
+    const lb = w.findComponent(LightboxStub)
+    expect(lb.exists()).toBe(true)
+    lb.vm.$emit("viewInFolder", lb.props("items")[0])
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe("/galleries/7/r/9/2024")
   })
 })

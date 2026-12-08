@@ -35,6 +35,16 @@
           </section>
 
           <div class="mb-2 flex flex-wrap items-center gap-2 text-sm">
+            <button v-if="!selectionMode" type="button"
+                    class="min-h-11 rounded bg-surface-2 px-2 py-1 text-ink hover:bg-surface-3"
+                    @click="enterSelectionMode">选择</button>
+            <template v-else>
+              <span class="text-ink-2">已选 {{ selectedIds.size }} 项</span>
+              <button type="button" class="min-h-11 rounded bg-surface-2 px-2 py-1 text-ink hover:bg-surface-3"
+                      @click="selectAll">
+                {{ isAllSelected ? "取消全选" : "全选" }}
+              </button>
+            </template>
             <div class="ml-auto flex items-center gap-1.5">
               <GridLayoutSwitch v-model="gridLayout" />
               <button type="button"
@@ -81,16 +91,52 @@
             该日期没有照片
           </div>
           <component :is="gridComponent" v-else :items="images"
+                     :selection-mode="selectionMode"
+                     :selected-ids="selectedIds"
                      :show-filename="showFilenames"
                      :show-scene="showScene"
                      :badge-for="showLocation ? locationText : undefined"
                      @open="openLightbox"
-                     @menu-action="onGridMenuAction" />
+                     @menu-action="onGridMenuAction"
+                     @toggle-select="onToggleSelect" />
           <PaginationBar v-if="totalPages > 1" :page="page" :total-pages="totalPages"
                          @change="changePage" />
         </template>
       </template>
     </main>
+
+    <!-- 选择模式底部浮动工具条：下载所有角色可用，批量删除仅 admin -->
+    <div v-if="selectionMode"
+         class="fixed inset-x-0 bottom-0 z-50 flex flex-wrap items-center justify-between gap-3 border-t border-line bg-surface/95 px-4 py-3 backdrop-blur">
+      <span class="text-sm text-ink">已选 {{ selectedIds.size }} 项</span>
+      <div class="flex flex-wrap items-center gap-2">
+        <button type="button" :disabled="selectedIds.size === 0 || downloading"
+                class="min-h-11 rounded bg-primary px-3 py-1.5 text-sm text-white hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-40"
+                @click="onBatchDownload">
+          {{ downloading ? "准备中..." : `下载 ZIP（${selectedIds.size}）` }}
+        </button>
+        <button v-if="auth.isAdmin" type="button"
+                :disabled="selectedIds.size === 0 || batchDeleting"
+                class="min-h-11 rounded bg-danger px-3 py-1.5 text-sm text-white hover:bg-danger-hover disabled:cursor-not-allowed disabled:opacity-40"
+                @click="onBatchDelete">
+          {{ batchDeleting ? "移入中..." : "移入回收站" }}
+        </button>
+        <button type="button"
+                class="min-h-11 rounded bg-surface-3 px-3 py-1.5 text-sm hover:bg-surface-4"
+                @click="exitSelectionMode">取消</button>
+      </div>
+    </div>
+    <!-- 灯箱 items 刻意只覆盖当前页：时间线按日分页，跨页集合不在本视图契约内 -->
+    <ImageLightbox
+      v-if="lightboxId !== null && images.some((it) => it.id === lightboxId)"
+      :items="images"
+      :start-id="lightboxId"
+      :location-resolver="locationText"
+      @close="onLightboxClose"
+      @change="onLightboxChange"
+      @deleted="onImageDeleted"
+      @view-in-folder="onViewInFolder"
+    />
   </div>
 </template>
 
@@ -103,21 +149,35 @@ import JustifiedGrid from "../components/JustifiedGrid.vue"
 import MasonryGrid from "../components/MasonryGrid.vue"
 import GridLayoutSwitch, { type GridLayout } from "../components/GridLayoutSwitch.vue"
 import PaginationBar from "../components/PaginationBar.vue"
-import { apiDelete, HttpError } from "../api"
+import ImageLightbox from "../components/ImageLightbox.vue"
+import { apiPost, apiDelete, HttpError } from "../api"
 import { useTimelineStore, PAGE_SIZE, type DayKey, type TimelineImage } from "../stores/timeline"
 import { useAuthStore } from "../stores/auth"
-import { locationText } from "../utils/crossGallery"
+import { useToastStore } from "../stores/toast"
+import { galleryRoute, locationText } from "../utils/crossGallery"
+import type { ImageRow } from "../stores/browse"
 
 const route = useRoute()
 const router = useRouter()
 const store = useTimelineStore()
 const auth = useAuthStore()
+const toast = useToastStore()
 
 const loadError = ref("")
 const loading = ref(false)
 const images = ref<TimelineImage[]>([])
 const total = ref(0)
 const page = ref(1)
+
+// ---- 选择模式（跨页累积；硬上限与下载 API 的 Pydantic 上限同为 200）----
+const SELECT_HARD_LIMIT = 200
+const selectionMode = ref(false)
+const selectedIds = ref(new Set<number>())
+const downloading = ref(false)
+const batchDeleting = ref(false)
+
+const isAllSelected = computed(() =>
+  images.value.length > 0 && images.value.every((it) => selectedIds.value.has(it.id)))
 
 const selectedYear = ref<number | null>(null)
 const selectedMonth = ref<number | null>(null)
@@ -308,9 +368,124 @@ async function changePage(p: number) {
   window.scrollTo({ top: 0 })
 }
 
-// Task 10 会接入真灯箱；本 Task 先占位避免模板报错
+// ---- 选择模式 ----
+function enterSelectionMode() {
+  selectionMode.value = true
+  selectedIds.value = new Set()
+}
+function exitSelectionMode() {
+  selectionMode.value = false
+  selectedIds.value = new Set()
+}
+function onToggleSelect(id: number) {
+  const s = new Set(selectedIds.value)
+  if (s.has(id)) s.delete(id)
+  else {
+    if (s.size >= SELECT_HARD_LIMIT) {
+      toast.push("error", `一次最多选择 ${SELECT_HARD_LIMIT} 张`)
+      return
+    }
+    s.add(id)
+  }
+  selectedIds.value = s
+}
+function selectAll() {
+  const s = new Set(selectedIds.value)
+  if (isAllSelected.value) {
+    // 只摘除当前页的勾选，其他页累积的选择保留
+    for (const it of images.value) s.delete(it.id)
+  } else {
+    const room = Math.max(0, SELECT_HARD_LIMIT - s.size)
+    const missing = images.value.filter((it) => !s.has(it.id))
+    for (const it of missing.slice(0, room)) s.add(it.id)
+    if (missing.length > room) toast.push("error", `一次最多选择 ${SELECT_HARD_LIMIT} 张`)
+  }
+  selectedIds.value = s
+}
+
+function triggerAnchorDownload(href: string, filename: string) {
+  const a = document.createElement("a")
+  a.href = href
+  a.download = filename
+  a.rel = "noopener"
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+}
+
+async function onBatchDownload() {
+  const ids = Array.from(selectedIds.value)
+  if (!ids.length) return
+  const limit = auth.user?.download_batch_limit ?? 100
+  if (ids.length > limit) {
+    window.alert(
+      `当前设置单次最多下载 ${limit} 张（已选 ${ids.length} 张），请减少选择。` +
+      (auth.isAdmin ? "管理员可在「设置」中调整，最高 200。" : ""))
+    return
+  }
+  downloading.value = true
+  try {
+    const r = await apiPost<{ ticket: string; filename: string; count: number }>(
+      "/api/download-batch", { image_ids: ids })
+    triggerAnchorDownload(`/api/download-batch/${r.ticket}`, r.filename)
+    // 浏览器原生下载已接管；无法感知完成，给 1s 防连点窗口
+    await new Promise((res) => setTimeout(res, 1000))
+  } catch (err) {
+    window.alert(`下载失败：${err instanceof Error ? err.message : "请稍后重试"}`)
+  } finally {
+    downloading.value = false
+  }
+}
+
+async function onBatchDelete() {
+  const ids = Array.from(selectedIds.value)
+  if (!ids.length) return
+  if (!window.confirm(`确定将已选 ${ids.length} 项移入回收站？\n\n30 天内可从「回收站」恢复。`)) return
+  batchDeleting.value = true
+  try {
+    const r = await apiPost<{
+      deleted: number[]
+      failed: { id: number; error: string }[]
+    }>("/api/images/batch-delete", { image_ids: ids })
+    if (r.deleted.length > 0) {
+      const key = dayKey()
+      if (key) store.invalidate(key)
+      exitSelectionMode()
+      await loadImages()
+    }
+    if (r.failed.length > 0) window.alert(`部分删除失败：${r.failed.length} 项`)
+  } catch (err) {
+    window.alert(`删除失败：${err instanceof HttpError ? err.message : "未知错误"}`)
+  } finally {
+    batchDeleting.value = false
+  }
+}
+
+// ---- 灯箱（image query 为唯一状态源；items 仅当前页）----
+const lightboxId = computed<number | null>(() => {
+  const n = Number(route.query.image)
+  return route.query.image !== undefined && Number.isInteger(n) && n > 0 ? n : null
+})
 function openLightbox(id: number) {
   void router.replace({ query: { ...route.query, image: String(id) } })
+}
+function onLightboxClose() {
+  const query = { ...route.query }
+  delete query.image
+  void router.replace({ query })
+}
+function onLightboxChange(id: number) {
+  void router.replace({ query: { ...route.query, image: String(id) } })
+}
+/** 跨图库跳回该图片所在的普通浏览页文件夹。 */
+function onViewInFolder(row: ImageRow) {
+  void router.push(galleryRoute(row))
+}
+async function onImageDeleted(id: number) {
+  const key = dayKey()
+  if (key) store.invalidate(key)
+  await loadImages()
+  onLightboxClose()
 }
 
 async function onGridMenuAction(id: number, action: "delete") {
