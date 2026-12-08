@@ -123,6 +123,9 @@ def build_app(config_path: Union[str, Path, None] = None) -> FastAPI:
         app.state.thumbnails = ThumbnailGenerator(thumb_cache_dir)
         app.state.thumb_usage = ThumbCacheUsage(thumb_cache_dir)
         app.state.analytics = AnalyticsCache()
+        from myphoto.services.timeline import TimelineCache
+
+        app.state.timeline = TimelineCache()
         from myphoto.api.routes.download import TicketStore
         app.state.download_tickets = TicketStore()
         # 每日定时清理：所有 app.state 赋值完成后再挂后台循环（循环首轮即读
@@ -181,6 +184,10 @@ def build_app(config_path: Union[str, Path, None] = None) -> FastAPI:
     from myphoto.api.routes.tags import router as tags_router
 
     app.include_router(tags_router)
+
+    from myphoto.api.routes.timeline import router as timeline_router
+
+    app.include_router(timeline_router)
 
     @app.get("/api/health")
     def health():
