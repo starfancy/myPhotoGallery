@@ -45,6 +45,7 @@
 | 当日排序 | `taken_at ASC, id ASC`（同秒多张按入库次序，结果稳定）。 |
 | 未知日期排序 | `taken_at IS NULL` 集合按 `mtime DESC, id DESC`。 |
 | 未知口径构成 | `unknown_count = 授权范围内总行数 − 树中各日计数之和`。该划分是全集划分，同时覆盖 `taken_at IS NULL` 与时间戳越界两种情况，无需第二条查询。 |
+| 未知网格可列范围 | 未知日期网格端点只列 `taken_at IS NULL` 的行（可走 `ix_image_taken_at` 索引）。越界时间戳行计入 `unknown_count` 但不可在该网格列出——真实数据不存在此类行，若未来需要，把条件改为 `OR strftime(...) IS NULL` 即可，代价是该端点失去索引。 |
 | 灯箱翻页范围 | 当前页（200 张）内翻页，与普通浏览页灯箱行为一致；跨页需关灯光翻页。 |
 
 ---
