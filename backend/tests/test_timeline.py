@@ -147,3 +147,81 @@ def day_bounds_local(y, m, d):
     start = int(datetime(y, m, d).timestamp())
     end = int((datetime(y, m, d) + timedelta(days=1)).timestamp())
     return start, end
+
+
+async def test_cache_hits_until_signature_changes(sm):
+    from myphoto.services.timeline import TimelineCache
+    async with sm() as s:
+        admin = User(username="a", password_hash="x", role="admin",
+                     access_scope="lan_only", enabled=1, created_at=1)
+        s.add(admin)
+        gid, rid, fid = await _mk_gallery(s, "G")
+        start, _ = day_bounds_local(2024, 3, 12)
+        await _mk_image(s, rid, fid, 1, start)
+        await s.commit()
+        admin_id = admin.id
+
+    cache = TimelineCache()
+    async with sm() as s:
+        admin = await s.get(User, admin_id)
+        first = await cache.get_tree(sm, admin)
+        second = await cache.get_tree(sm, admin)
+    assert second is first  # 同签名命中，返回同一 payload 对象
+
+    async with sm() as s:
+        await _mk_image(s, rid, fid, 2, start + 10)
+        await s.commit()
+    async with sm() as s:
+        admin = await s.get(User, admin_id)
+        third = await cache.get_tree(sm, admin)
+    assert third is not first
+    assert third["years"][0]["count"] == 2
+
+
+async def test_cache_ttl_expiry(sm):
+    from myphoto.services.timeline import TimelineCache
+    async with sm() as s:
+        admin = User(username="a", password_hash="x", role="admin",
+                     access_scope="lan_only", enabled=1, created_at=1)
+        s.add(admin)
+        gid, rid, fid = await _mk_gallery(s, "G")
+        start, _ = day_bounds_local(2024, 3, 12)
+        await _mk_image(s, rid, fid, 1, start)
+        await s.commit()
+        admin_id = admin.id
+
+    cache = TimelineCache(ttl=0.0)  # 立即过期
+    async with sm() as s:
+        admin = await s.get(User, admin_id)
+        first = await cache.get_tree(sm, admin)
+        second = await cache.get_tree(sm, admin)
+    assert second is not first
+
+
+async def test_cache_scope_isolation(sm):
+    from myphoto.services.timeline import TimelineCache
+    async with sm() as s:
+        g1, r1, f1 = await _mk_gallery(s, "G1")
+        g2, r2, f2 = await _mk_gallery(s, "G2")
+        start, _ = day_bounds_local(2024, 3, 12)
+        await _mk_image(s, r1, f1, 1, start)
+        await _mk_image(s, r2, f2, 2, start)
+        admin = User(username="a", password_hash="x", role="admin",
+                     access_scope="lan_only", enabled=1, created_at=1)
+        v = User(username="v", password_hash="x", role="viewer",
+                 access_scope="lan_only", enabled=1, created_at=1)
+        s.add_all([admin, v])
+        await s.flush()
+        s.add(UserGallery(user_id=v.id, gallery_id=g1, granted_at=1))
+        await s.commit()
+        admin_id, v_id = admin.id, v.id
+
+    cache = TimelineCache()
+    async with sm() as s:
+        admin = await s.get(User, admin_id)
+        viewer = await s.get(User, v_id)
+        admin_tree = await cache.get_tree(sm, admin)
+        viewer_tree = await cache.get_tree(sm, viewer)
+    assert sum(y["count"] for y in admin_tree["years"]) == 2
+    assert sum(y["count"] for y in viewer_tree["years"]) == 1
+    assert len(cache._entries) == 2  # admin 与 viewer 各一条目
