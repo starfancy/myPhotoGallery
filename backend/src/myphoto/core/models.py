@@ -88,6 +88,7 @@ class Image(Base):
         UniqueConstraint("root_id", "relative_path", name="uq_image_path_per_root"),
         Index("ix_image_folder_filename", "folder_id", "filename"),
         Index("ix_image_folder_taken", "folder_id", "taken_at"),
+        Index("ix_image_taken_at", "taken_at"),
         Index("ix_image_sha1", "sha1"),
     )
 

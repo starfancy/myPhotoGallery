@@ -57,6 +57,33 @@ async def _apply_column_migrations(engine: AsyncEngine) -> None:
                 )
 
 
+# 轻量索引迁移：表已存在但缺索引的旧库在启动时补齐。
+# 名称为硬编码常量，无外部输入，不存在注入面。
+_INDEX_MIGRATIONS: dict[str, list[str]] = {
+    "images": ["ix_image_taken_at"],
+}
+
+
+# 索引名 -> 建索引 DDL（新增索引时在此登记）
+_INDEX_DDL: dict[str, str] = {
+    "ix_image_taken_at": "CREATE INDEX IF NOT EXISTS ix_image_taken_at ON images (taken_at)",
+}
+
+
+async def _apply_index_migrations(engine: AsyncEngine) -> None:
+    async with engine.begin() as conn:
+        for table, index_names in _INDEX_MIGRATIONS.items():
+            rows = (await conn.exec_driver_sql(
+                f"SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='{table}'"
+            )).all()
+            existing = {r[0] for r in rows}
+            for name in index_names:
+                if name in existing:
+                    continue
+                _log.info("migrate: CREATE INDEX %s ON %s", name, table)
+                await conn.exec_driver_sql(_INDEX_DDL[name])
+
+
 async def make_engine(db_url: str) -> AsyncEngine:
     engine = create_async_engine(db_url, future=True)
     # SQLite requires PRAGMA foreign_keys=ON per connection to honor
@@ -90,3 +117,4 @@ async def create_all(engine: AsyncEngine) -> None:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     await _apply_column_migrations(engine)
+    await _apply_index_migrations(engine)
