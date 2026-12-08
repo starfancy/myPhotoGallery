@@ -8,7 +8,7 @@ import JustifiedGrid from "../components/JustifiedGrid.vue"
 import ImageLightbox from "../components/ImageLightbox.vue"
 import { apiDelete, apiGet, apiPut, HttpError } from "../api"
 import type { ImageRow } from "../stores/browse"
-import { encodePathSegments } from "../utils/path"
+import { galleryRoute, locationText } from "../utils/crossGallery"
 
 interface Cluster {
   cluster_id: string
@@ -92,13 +92,6 @@ function groupTitle(g: Group) {
   return `${g.year}年${g.month}月`
 }
 
-/** 位置文本：网格角标与灯箱标注共用；根目录图片只显示图库名。
- *  共享组件的函数类型以 ImageRow 为参数，内部收窄访问扩展字段。 */
-function locationText(it: ImageRow): string {
-  const c = it as ClusterImage
-  return c.folder_path ? `${c.gallery_name}/${c.folder_path}` : c.gallery_name
-}
-
 /** 全簇图片按分组顺序拍平：灯箱以此作为完整图片集，翻页可跨年/月组。 */
 const flatImages = computed(() => groups.value.flatMap((g) => g.images))
 
@@ -111,13 +104,7 @@ function openLightbox(id: number) {
 
 /** 灯箱「在所在文件夹中查看」：数据自带 gallery_id/root_id，跨图库也能跳回。 */
 function onViewInFolder(row: ImageRow) {
-  const it = row as ClusterImage
-  const suffix = encodePathSegments(it.folder_path)
-  router.push(
-    suffix
-      ? `/galleries/${it.gallery_id}/r/${it.root_id}/${suffix}`
-      : `/galleries/${it.gallery_id}/r/${it.root_id}`,
-  )
+  router.push(galleryRoute(row))
 }
 
 /** 网格三点/右键菜单删除：确认后走统一图片删除接口（灯箱内删除由其自行发请求）。 */
