@@ -11,6 +11,7 @@ const routes = [
   { path: "/settings/password", component: { template: "<div>p</div>" } },
   { path: "/admin", component: { template: "<div>a</div>" } },
   { path: "/filter-preview", component: { template: "<div>fp</div>" } },
+  { path: "/timeline", component: { template: "<div>t</div>" } },
 ]
 
 function makeAuthUser(over: Partial<AuthUser> = {}): AuthUser {
@@ -76,6 +77,18 @@ describe("AppHeader (P4 access scope badge)", () => {
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+
+  it("主导航包含时间线入口，/timeline 下为 active 态", async () => {
+    setActivePinia(createPinia())
+    const auth = useAuthStore()
+    auth.user = makeAuthUser()
+    const router = createRouter({ history: createMemoryHistory(), routes })
+    await router.push("/timeline")
+    const w = mount(AppHeader, { global: { plugins: [router] } })
+    const link = w.find('a[href="/timeline"]')
+    expect(link.exists()).toBe(true)
+    expect(link.classes()).toContain("bg-surface-3")
   })
 
   it("shows no badge when access_scope is missing", async () => {

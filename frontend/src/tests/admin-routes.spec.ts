@@ -208,6 +208,14 @@ describe("AppHeader admin link", () => {
   })
 })
 
+describe("timeline route", () => {
+  it("路由表包含 /timeline 且为普通登录可见（无 requiresAdmin）", () => {
+    const rec = routes.find((r) => r.path === "/timeline")
+    expect(rec).toBeTruthy()
+    expect(rec?.meta?.requiresAdmin).toBeUndefined()
+  })
+})
+
 describe("legacy route redirects", () => {
   it("/admin/trash 重定向到合并页的回收站标签", async () => {
     // 直接用生产路由表构建 memory router（不挂 guard），验证 redirect 记录本身

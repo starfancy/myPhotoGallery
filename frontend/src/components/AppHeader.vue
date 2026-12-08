@@ -13,6 +13,11 @@
         class="rounded-md px-2.5 py-1 transition-colors hover:text-ink"
         :class="isPeopleActive ? 'bg-surface-3 text-ink font-medium shadow-sm' : 'text-ink-2'"
       >人物</router-link>
+      <router-link
+        to="/timeline"
+        class="rounded-md px-2.5 py-1 transition-colors hover:text-ink"
+        :class="isTimelineActive ? 'bg-surface-3 text-ink font-medium shadow-sm' : 'text-ink-2'"
+      >时间线</router-link>
     </nav>
     <div class="flex-1 min-w-0 overflow-hidden">
       <slot name="title"></slot>
@@ -135,6 +140,7 @@ const route = useRoute()
 
 const isGalleryActive = computed(() => route.path.startsWith("/galleries"))
 const isPeopleActive = computed(() => route.path.startsWith("/people"))
+const isTimelineActive = computed(() => route.path.startsWith("/timeline"))
 
 const open = ref(false)
 const menuRef = ref<HTMLElement | null>(null)
