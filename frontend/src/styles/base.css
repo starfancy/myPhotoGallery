@@ -108,6 +108,19 @@
 /* 全局样式补丁 */
 
 /*
+ * 稳定纵向滚动条占位（gutter）：网格内容高度贴近视口临界时，纵向滚动条的
+ * 出现/消失会改变 documentElement.clientWidth，触发网格的 ResizeObserver
+ * 重新排版（行宽/行数变化）→ 文档高度变化 → 滚动条又消失，形成逐帧振荡，
+ * 在特定视口宽度下表现为页面持续抖动（改宽/改窄离开临界区即停）。
+ * scrollbar-gutter:stable 让 gutter 始终预留、clientWidth 不再随滚动条
+ * 有无而变化，从根上打破反馈环；短内容页右侧恒定留白，也消除了页面间
+ * 导航时的横向位移。Chrome/Edge 94+、Firefox 97+、Safari 16+ 支持。
+ */
+html {
+  scrollbar-gutter: stable;
+}
+
+/*
  * UnoCSS 的 .sr-only 以 `position:absolute; width:1px; height:1px` 隐藏元素，
  * 但 HTML <table> 是表格布局盒：声明的 width/height 小于内容最小尺寸时会被
  * 浏览器按内容尺寸覆盖。结果：sr-only 表格以真实尺寸（分析面板月表约 77 行
