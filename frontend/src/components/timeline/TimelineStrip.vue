@@ -40,18 +40,21 @@ const emit = defineEmits<{
   (e: "select", key: string | number): void
 }>()
 
-// 选中项变化后滚到视口中心；必须限定在本条带 root 内查询——页面上有三个
-// TimelineStrip 实例，全局 querySelector 会误滚到年条带的选中 chip。
-// jsdom 无 scrollIntoView 时静默跳过。
+// 选中项变化后在本容器内横向居中。必须限定在本条带 root 内查询——页面上有
+// 三个 TimelineStrip 实例，全局 querySelector 会误滚到年条带的选中 chip。
+// 只调整容器自身的 scrollLeft，绝不调用 scrollIntoView：其 block:"nearest"
+// 会连带滚动 window 纵向，与换日时网格高度变化叠加，造成页面上下抖动。
 watch(
   () => props.selectedKey,
   async (key) => {
     if (key === null) return
     await nextTick()
-    const el = rootEl.value?.querySelector<HTMLElement>('[aria-pressed="true"]')
-    if (el && typeof el.scrollIntoView === "function") {
-      el.scrollIntoView({ inline: "center", block: "nearest" })
-    }
+    const container = rootEl.value
+    const el = container?.querySelector<HTMLElement>('[aria-pressed="true"]')
+    if (!container || !el) return
+    const c = container.getBoundingClientRect()
+    const e = el.getBoundingClientRect()
+    container.scrollLeft += e.left - c.left - (c.width - e.width) / 2
   },
   { immediate: true, flush: "post" },
 )

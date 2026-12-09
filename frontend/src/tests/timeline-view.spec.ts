@@ -260,6 +260,51 @@ describe("TimelineView 下钻与 URL 状态", () => {
     expect(w.findAll("button").some((b) => b.text() === "选择")).toBe(true)
   })
 
+  it("换日加载期间保留旧网格，避免文档高度骤变导致滚动跳动", async () => {
+    // 第二个日期的请求受控挂起，用于观察 loading 期间 DOM 是否卸载旧网格
+    let resolvePending: (r: Response) => void = () => {}
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const u = String(input)
+      if (u.includes("/api/timeline/tree")) return json(TREE)
+      if (u.includes("date=2024-03-12")) {
+        return json({
+          items: [dayImage(11, "2024-03-12"), dayImage(21, "2024-03-12")],
+          total: 2, page: 1, page_size: 200,
+        })
+      }
+      if (u.includes("date=2024-04-01")) {
+        return new Promise<Response>((res) => { resolvePending = res })
+      }
+      return json({ items: [], total: 0, page: 1, page_size: 200 })
+    }))
+    setActivePinia(createPinia())
+    useAuthStore().$patch({ user: { id: 1, username: "u", role: "admin",
+                                    access_scope: "lan_only", download_batch_limit: 100 } })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: "/timeline", component: TimelineView }],
+    })
+    await router.push({ path: "/timeline", query: { date: "2024-03-12" } })
+    const w = mount(TimelineView, {
+      global: { plugins: [router], stubs: { ImageLightbox: LightboxStub } },
+    })
+    await flushPromises()
+    await flushPromises()
+    expect(w.findAll("img").some((im) => im.attributes("alt") === "p11.jpg")).toBe(true)
+
+    await router.replace({ query: { date: "2024-04-01" } })
+    await flushPromises()
+    // 请求未决：旧网格必须仍在（旧实现会用一行“加载中”替换，img 全部消失）
+    expect(w.findAll("img").some((im) => im.attributes("alt") === "p11.jpg")).toBe(true)
+    expect(w.text()).not.toContain("该日期没有照片")
+
+    resolvePending(json({ items: [dayImage(30, "2024-04-01")], total: 1, page: 1, page_size: 200 }))
+    await flushPromises()
+    await flushPromises()
+    expect(w.findAll("img").some((im) => im.attributes("alt") === "p30.jpg")).toBe(true)
+    expect(w.findAll("img").some((im) => im.attributes("alt") === "p11.jpg")).toBe(false)
+  })
+
   it("灯箱：打开同步 image query，viewInFolder 跳普通浏览页", async () => {
     const { w, router } = await mountView({ date: "2024-04-01" })
     await flushPromises()

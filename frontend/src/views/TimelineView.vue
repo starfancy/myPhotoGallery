@@ -35,6 +35,7 @@
           </section>
 
           <div class="mb-2 flex flex-wrap items-center gap-2 text-sm">
+            <span v-if="loading" class="text-xs text-ink-muted">加载中…</span>
             <button v-if="!selectionMode" type="button"
                     class="min-h-11 rounded bg-surface-2 px-2 py-1 text-ink hover:bg-surface-3"
                     @click="enterSelectionMode">选择</button>
@@ -86,11 +87,13 @@
             </div>
           </div>
 
-          <div v-if="loading" class="text-sm text-ink-2" role="status">加载中...</div>
+          <!-- 首次加载（无旧数据）才显示占位；换日时保留旧网格，避免 v-if 卸载导致
+               文档高度悬崖式骤降、浏览器把 scrollY 钳制到 0 造成页面抖动。 -->
+          <div v-if="loading && !images.length" class="text-sm text-ink-2" role="status">加载中...</div>
           <div v-else-if="!images.length" class="mt-8 text-center text-ink-2" role="status">
             该日期没有照片
           </div>
-          <component :is="gridComponent" v-else :items="images"
+          <component :is="gridComponent" v-if="images.length" :items="images"
                      :selection-mode="selectionMode"
                      :selected-ids="selectedIds"
                      :show-filename="showFilenames"

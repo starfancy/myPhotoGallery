@@ -31,29 +31,47 @@ describe("TimelineStrip", () => {
     expect(w.emitted("select")?.[0]).toEqual([2023])
   })
 
-  it("选中变化后调用 scrollIntoView 居中", async () => {
-    const spy = vi.fn()
-    Element.prototype.scrollIntoView = spy
-    const w = mount(TimelineStrip, {
-      props: { items: ITEMS, selectedKey: null, ariaLabel: "按年选择" },
-    })
-    await w.setProps({ selectedKey: 2024 })
-    await flushPromises()
-    expect(spy).toHaveBeenCalled()
-    expect(spy.mock.calls[0][0]).toMatchObject({ inline: "center", block: "nearest" })
+  it("选中变化后仅用容器 scrollLeft 横向居中，不调用会滚动 window 的 scrollIntoView", async () => {
+    const sivSpy = vi.fn()
+    const original = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = sivSpy
+    try {
+      const w = mount(TimelineStrip, {
+        props: { items: ITEMS, selectedKey: null, ariaLabel: "按年选择" },
+      })
+      const container = w.element as HTMLElement
+      vi.spyOn(container, "getBoundingClientRect").mockReturnValue(
+        { left: 0, width: 400 } as DOMRect)
+      const chip = w.findAll("button")[1].element as HTMLElement
+      vi.spyOn(chip, "getBoundingClientRect").mockReturnValue(
+        { left: 600, width: 80 } as DOMRect)
+      await w.setProps({ selectedKey: 2024 })
+      await flushPromises()
+      // 居中增量 = chip 左缘 600 - 容器半宽留白 (400-80)/2 = 440
+      expect(container.scrollLeft).toBe(440)
+      expect(sivSpy).not.toHaveBeenCalled()
+    } finally {
+      Element.prototype.scrollIntoView = original
+    }
   })
 
-  it("挂载时已带 selectedKey 也立即调用 scrollIntoView 居中（深链/重展路径）", async () => {
+  it("挂载时已带 selectedKey 也立即横向居中（深链/重展路径）", async () => {
     const original = Element.prototype.scrollIntoView
-    const spy = vi.fn()
-    Element.prototype.scrollIntoView = spy
+    const sivSpy = vi.fn()
+    Element.prototype.scrollIntoView = sivSpy
     try {
-      mount(TimelineStrip, {
+      const w = mount(TimelineStrip, {
         props: { items: ITEMS, selectedKey: 2024, ariaLabel: "按年选择" },
       })
+      const container = w.element as HTMLElement
+      vi.spyOn(container, "getBoundingClientRect").mockReturnValue(
+        { left: 0, width: 400 } as DOMRect)
+      const chip = w.findAll("button")[1].element as HTMLElement
+      vi.spyOn(chip, "getBoundingClientRect").mockReturnValue(
+        { left: 600, width: 80 } as DOMRect)
       await flushPromises()
-      expect(spy).toHaveBeenCalled()
-      expect(spy.mock.calls[0][0]).toMatchObject({ inline: "center", block: "nearest" })
+      expect(container.scrollLeft).toBe(440)
+      expect(sivSpy).not.toHaveBeenCalled()
     } finally {
       Element.prototype.scrollIntoView = original
     }
