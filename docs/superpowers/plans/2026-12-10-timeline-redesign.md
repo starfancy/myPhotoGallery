@@ -2264,6 +2264,7 @@ Expected: `vue-tsc --noEmit` 零错误，vite 构建成功
 7. 选日、选未知日期、分页、灯箱、选择模式批量下载、admin 批量删除均正常。
 8. 深色模式下三态配色可读；系统开启「减少动态效果」时选中无上浮动画。
 9. 手改 URL 多参并存按优先级归一；`?year=1999` 呈现 12 个禁用月且 URL 不变。
+10. 窄视口（360–375px 手机宽度）下日块周组不撑出横向页面滚动（终审 M-4 重点项；周组原子宽约 328px，若溢出走 fast-follow：响应式日药丸 min-width 或外框 overflow-x-auto）。
 
 - [ ] **Step 5: 冒烟修复后的收尾 commit（如有）**
 
@@ -2272,3 +2273,19 @@ git add -A
 git commit -m "fix(timeline): 真实库冒烟修复"
 ```
 若无修复，跳过此步。全部完成后等待用户指示再 push（本仓库约定不自动 push）。
+
+---
+
+## 实施后记录（2026-12-10，SDD 执行结果）
+
+计划正文的示例代码在实现中经评审做了以下演进，**以仓库最终代码为准**（修复波次 commit `6825a4e`，另有计划内修正 `53cf092`/`74418d2`）：
+
+1. TimelinePill 模板补 `@click="$emit('select')"`（计划示例漏写，否则 select 事件永不触发）。
+2. 自定义组件上的 aria 绑定一律驼峰 `:ariaLabel`（kebab `:aria-label` 触发 vue-tsc TS2345）；原生元素仍用 `:aria-label`。
+3. TimelinePill outline 变体不再依赖两个 bg 工具类的生成顺序：outline 分支折叠进 `stateClasses`（`bg-transparent hover:bg-surface-2 border-line-strong`），`variantClasses` 已删除。
+4. TimelineView 网格空块仅在 `['date','month','unknown']` 上下文渲染，避免年视图与「请选择月份查看照片」同屏出现矛盾空文案。
+5. 路由 month 校验在同一 try 块内追加 `month_bounds(month)`，使 `?month=0000-01` 等构造非法值返回 400 而非 500。
+6. DayBlock 补 scoped `prefers-reduced-motion` 规则关闭外框过渡。
+7. 后端补 month 模式 viewer 授权范围测试（spec §2.3 硬性要求）。
+
+Fast-follow（终审接受、不在本分支修）：窄视口周组横向溢出（M-4，冒烟第 10 项）、形状合法但越界 query 的幽灵日历（M-5）、loadImages 在途请求守卫/乱序与双 GET（M-6）、畸形 `?year=abc` 挂载重定向行为（spec 未约束）。
