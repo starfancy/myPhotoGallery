@@ -12,6 +12,7 @@
 
 - 不引入任何新依赖；颜色只能用 `frontend/uno.config.ts` 已注册的语义 token（primary/surface/line/ink 系列），深浅双主题自动适配。
 - 所有可点元素最小触摸热区 44px（`min-h-11`）；禁用项用原生 `disabled`，不可 Tab 聚焦、不发事件。
+- 给自定义组件传 `ariaLabel` 必填 prop 时模板里必须用驼峰 `:ariaLabel="..."`，不能写 `:aria-label`——vue-tsc 把 aria-* 当原生透传属性，会报 TS2345（仓库既有约定，见旧 TimelineView 注释）；组件内部往原生元素上绑定仍用 `:aria-label`。
 - 年条带选中居中只允许改容器 `scrollLeft`，**严禁 `scrollIntoView`**（会连带 window 纵向滚动导致页面抖动，见 commit b352ee4 的教训）。
 - 时间口径：本地时区、`taken_at` 唯一来源、半开区间 `[start, end)`、DST 用 `datetime.timestamp()` 不做秒数硬加。
 - URL 四类 query 互斥；点击导航整体替换 query；手改 URL 多参并存时按 `date > month > year > unknown` 取第一个识别，不改写 URL、不报错。
@@ -873,7 +874,7 @@ Expected: FAIL（模块不存在）
           :selected="it.key === selectedKey"
           :variant="it.variant"
           size="wide"
-          :aria-label="it.ariaLabel"
+          :ariaLabel="it.ariaLabel"
           @select="emit('select', it.key)"
         />
         <span class="year-connector mx-1 flex items-center text-line-strong" aria-hidden="true">
@@ -1034,7 +1035,7 @@ Expected: FAIL（模块不存在）
         :count="counts[m] ?? 0"
         :selected="m === selectedMonth"
         size="month"
-        :aria-label="monthAria(m)"
+        :ariaLabel="monthAria(m)"
         @select="emit('select', m)"
       />
     </div>
@@ -1201,7 +1202,7 @@ Expected: FAIL（模块不存在）
           :count="counts[d.day] ?? 0"
           :selected="d.day === selectedDay"
           size="day"
-          :aria-label="dayAria(d)"
+          :ariaLabel="dayAria(d)"
           @select="emit('select', d.day)"
         />
       </div>
@@ -1688,20 +1689,20 @@ Expected: FAIL（视图仍导出旧条带结构，找不到新组件）
           <section class="mb-3">
             <h2 class="mb-1 text-xs font-medium text-ink-2">按年</h2>
             <YearStrip :items="yearItems" :selected-key="yearSelectedKey"
-                       aria-label="按年选择" @select="onSelectYear" />
+                       ariaLabel="按年选择" @select="onSelectYear" />
           </section>
 
           <section v-if="selectedYear !== null" class="mb-3">
             <h2 class="mb-1 text-xs font-medium text-ink-2">按月</h2>
             <MonthBlock :counts="monthCounts" :selected-month="selectedMonth"
-                        aria-label="按月选择" @select="onSelectMonth" />
+                        ariaLabel="按月选择" @select="onSelectMonth" />
           </section>
 
           <section v-if="selectedYear !== null && selectedMonth !== null" class="mb-4">
             <h2 class="mb-1 text-xs font-medium text-ink-2">按日</h2>
             <DayBlock :year="selectedYear" :month="selectedMonth" :counts="dayCounts"
                       :selected-day="selectedDay" :frame-active="context === 'month'"
-                      aria-label="按日选择" @select="onSelectDay" />
+                      ariaLabel="按日选择" @select="onSelectDay" />
           </section>
 
           <div v-if="contextSummary" class="mb-2 text-sm text-ink-2">{{ contextSummary }}</div>
