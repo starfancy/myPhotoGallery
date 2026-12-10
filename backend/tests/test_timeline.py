@@ -91,6 +91,43 @@ def test_parse_day_and_bounds_half_open_local_tz():
             parse_day(bad)
 
 
+def test_parse_month_and_bounds_cross_year():
+    from myphoto.services.timeline import parse_month, month_bounds
+    assert parse_month("2024-03") == (2024, 3)
+    start, end = month_bounds("2024-03")
+    assert start == int(datetime(2024, 3, 1).timestamp())
+    assert end == int(datetime(2024, 4, 1).timestamp())
+    assert end > start
+    # 12 月跨年：下月初是次年 1 月 1 日
+    s12, e12 = month_bounds("2024-12")
+    assert s12 == int(datetime(2024, 12, 1).timestamp())
+    assert e12 == int(datetime(2025, 1, 1).timestamp())
+    for bad in ("", "2024-3", "2024-13", "2024-00", "abc", "2024-03-01", "24-03"):
+        with pytest.raises(ValueError):
+            parse_month(bad)
+
+
+async def test_list_timeline_images_month_mode(sm):
+    from myphoto.services.timeline import list_timeline_images, month_bounds
+    async with sm() as s:
+        gid, rid, fid = await _mk_gallery(s, "G")
+        m_start, m_end = month_bounds("2024-03")
+        await _mk_image(s, rid, fid, 1, m_start)             # 月初零点入月
+        await _mk_image(s, rid, fid, 2, m_start + 100)
+        await _mk_image(s, rid, fid, 3, m_end - 1)           # 月末最后一秒入月
+        await _mk_image(s, rid, fid, 4, m_end)               # 下月初零点不入月
+        await _mk_image(s, rid, fid, 5, None)                # 未知日期不入月
+        await s.commit()
+
+        r = await list_timeline_images(s, None, month="2024-03", page=1)
+        assert r["total"] == 3
+        assert r["page"] == 1 and r["page_size"] == 200
+        # taken_at ASC, id ASC
+        assert [it["id"] for it in r["items"]] == [1, 2, 3]
+        assert all(it["taken_at"] >= m_start and it["taken_at"] < m_end
+                   for it in r["items"])
+
+
 def test_ensure_sqlite_unixepoch_supported_floor():
     from myphoto.services.timeline import ensure_sqlite_unixepoch_supported
     # 3.38.0 引入 unixepoch 修饰符：恰好达标与更高版本放行

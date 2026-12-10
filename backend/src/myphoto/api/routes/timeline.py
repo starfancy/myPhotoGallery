@@ -7,7 +7,7 @@ from myphoto.services.access import access_scope_guard
 from myphoto.services.timeline import (
     PAGE_SIZE,
     accessible_gallery_ids,
-    list_day_images,
+    list_timeline_images,
     parse_day,
 )
 from myphoto.core.errors import AppError
@@ -56,6 +56,6 @@ async def timeline_images(
         gallery_ids = await accessible_gallery_ids(s, user)
         if gallery_ids is not None and len(gallery_ids) == 0:
             return {"items": [], "total": 0, "page": page, "page_size": PAGE_SIZE}
-        return await list_day_images(
+        return await list_timeline_images(
             s, gallery_ids, date=date, unknown=is_unknown, page=page,
         )

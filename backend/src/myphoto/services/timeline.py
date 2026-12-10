@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from datetime import datetime, timedelta
 
@@ -95,6 +96,29 @@ def day_bounds(value: str) -> tuple[int, int]:
     return start, end
 
 
+_MONTH_RE = re.compile(r"^(\d{4})-(0[1-9]|1[0-2])$")
+
+
+def parse_month(value: str) -> tuple[int, int]:
+    """严格 YYYY-MM（零填充、1-12 真实月份）；非法抛 ValueError。"""
+    m = _MONTH_RE.fullmatch(value)
+    if not m:
+        raise ValueError(f"invalid month, expected YYYY-MM: {value!r}")
+    return int(m.group(1)), int(m.group(2))
+
+
+def month_bounds(value: str) -> tuple[int, int]:
+    """本地时区当月 [月初零点, 下月初零点) 的 Unix 秒。
+
+    12 月跨年到次年 1 月；DST 由 datetime.timestamp() 处理，不做秒数硬加。
+    """
+    y, mo = parse_month(value)
+    ny, nm = (y + 1, 1) if mo == 12 else (y, mo + 1)
+    start = int(datetime(y, mo, 1).timestamp())
+    end = int(datetime(ny, nm, 1).timestamp())
+    return start, end
+
+
 # ---- 聚合 ----
 
 async def signature(session, gallery_ids: tuple[int, ...] | None) -> tuple[int, int]:
@@ -178,15 +202,16 @@ def _timeline_image_payload(img: Image, root: GalleryRoot, gallery: Gallery) -> 
     }
 
 
-async def list_day_images(
+async def list_timeline_images(
     session,
     gallery_ids: tuple[int, ...] | None,
     *,
     date: str | None = None,
+    month: str | None = None,
     unknown: bool = False,
     page: int = 1,
 ) -> dict:
-    """当日（或未知日期）跨图库图片页。date/unknown 二选一由路由层保证。"""
+    """当日/整月/未知日期跨图库图片页。date/month/unknown 三选一由路由层保证。"""
     base = (
         select(Image, GalleryRoot, Gallery)
         .join(GalleryRoot, GalleryRoot.id == Image.root_id)
@@ -204,6 +229,11 @@ async def list_day_images(
         base = base.where(Image.taken_at.is_(None)).order_by(
             Image.mtime.desc(), Image.id.desc())
         count_q = count_q.where(Image.taken_at.is_(None))
+    elif month is not None:
+        start, end = month_bounds(month)
+        base = base.where(Image.taken_at >= start, Image.taken_at < end).order_by(
+            Image.taken_at.asc(), Image.id.asc())
+        count_q = count_q.where(Image.taken_at >= start, Image.taken_at < end)
     else:
         start, end = day_bounds(date)
         base = base.where(Image.taken_at >= start, Image.taken_at < end).order_by(
