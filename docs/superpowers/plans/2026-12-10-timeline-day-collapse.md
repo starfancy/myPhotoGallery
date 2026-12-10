@@ -506,3 +506,13 @@ git commit -m "feat(timeline): 月块与日块同行排列，行宽不足时日�
 - **Spec 覆盖**：折叠默认/周选择两规则（Task1 用例 2、3）、邻月暗色不可选（用例 4）、浮层整月与自动折叠（6、7）、Esc/外部点击/换月关闭（8、9）、同行布局（Task2）、窄屏宽度（Global Constraints + 冒烟）——spec §6 八项均有对应用例。
 - **类型一致性**：DayCell/cellKey/cellCount/cellAria/onWeekSelect/onPopoverSelect 在模板与脚本中同名同签名；props/emits 未变，Task 2 无需改 DayBlock 调用参数。
 - **已知 jsdom 限制**：浮层投影/z-index 遮挡、reduced-motion、360px 无横向滚动属视觉项，列入真机冒烟，不写 jsdom 断言。
+
+---
+
+## 实施后记录（2026-12-10，SDD 执行结果）
+
+- 计划正文 DayCell 的 `weekdayColumn` 字段在终审修复中删除（无模板消费者，死代码）；浮层列对齐改为依赖 monthCells 前置邻月格的自然序列，spec 已同步。
+- 终审 Important：reduced-motion 选择器 `.day-popover svg` 匹配不到 chevron（chevron 在 .day-frame 内），改为 `.day-frame, svg`（commit 404ca43）。
+- 同波次：浮层选日后焦点回 toggle、4 个回归测试（9 月邻月防泄漏、闰/平年 2 月、跨年邻月、二次 toggle 收起、选日 focus spy）；最终 day-block 13 用例，全量 74 文件 534 pass。
+- 卫生：`.superpowers/` 已加入 .gitignore（709c31b），SDD 草稿不再入库。
+- Fast-follow/冒烟：360px 恰好贴合、320px 可能横向溢出（真机实测，备选 min-w-7/w-10/gap 收紧）；畸形 date URL 的退化周行（M-7 同类）。

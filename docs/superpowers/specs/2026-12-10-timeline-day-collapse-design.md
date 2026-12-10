@@ -40,7 +40,6 @@ interface DayCell {
   date: Date          // 真实日期，邻月格也用真实 Date 自然跨月/跨年
   day: number         // 日期数字（1-31）
   weekday: number     // getDay()，0=周日 … 6=周六
-  weekdayColumn: number  // ((weekday + 6) % 7) + 1，周一=1 … 周日=7
   weekLabel: string   // 日/一/…/六
   inMonth: boolean    // false = 邻月填充格
 }
@@ -70,7 +69,7 @@ interface DayCell {
 ### 3.3 展开浮层
 
 - 外框外层包 `relative` 容器；浮层 `v-if="expanded"`，`absolute top-full mt-2 left-0 z-20 w-[20rem] max-w-[calc(100vw-2rem)]`，`rounded-2xl border border-line bg-surface p-3 shadow-lg`。
-- 内容为 `monthCells` 的 `grid grid-cols-7 gap-1.5`，列偏移仍由每格 `weekdayColumn` 驱动（前置邻月格天然占满第一行）。
+- 内容为 `monthCells` 的 `grid grid-cols-7 gap-1.5`：前置邻月格按时间顺序排在序列开头，天然填满第一行的周一前置列，无需逐格列定位（2026-12-10 终审修复时移除了未被消费的 `weekdayColumn` 字段）。
 - 展开按钮 chevron 随态翻转（down → up），aria-label 在「展开/收起完整日历」间切换。
 - 点击浮层内**当月**有照片日：emit `select(day)` 并置 `expanded=false`；邻月格与零照片日 disabled 不产生事件。
 - 关闭通道（全部实现）：
