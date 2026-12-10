@@ -1,14 +1,26 @@
 <template>
-  <div class="relative">
+  <!-- 按钮在文档流中作为滚动容器的 flex 兄弟：占据独立布局空间，
+       与滚动视口物理隔离，任何滚动位置都不会压住年份药丸 -->
+  <div class="flex items-center gap-1">
+    <button
+      v-show="canScrollLeft"
+      type="button"
+      class="year-nav h-8 w-8 shrink-0"
+      aria-label="向左滚动年份"
+      @click="scrollByPage(-1)"
+    >
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none"
+           stroke="currentColor" stroke-width="1.8"
+           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M10 3L5 8l5 5" />
+      </svg>
+    </button>
+
     <div
       ref="rootEl"
-      class="year-scroll overflow-x-auto"
+      class="year-scroll min-w-0 flex-1 overflow-x-auto"
       role="group"
       :aria-label="ariaLabel"
-      :style="{
-        paddingLeft: canScrollLeft ? `${NAV_RESERVE}px` : '0px',
-        paddingRight: canScrollRight ? `${NAV_RESERVE}px` : '0px',
-      }"
       @scroll="updateArrows"
     >
       <div class="flex w-max items-center pb-1">
@@ -39,24 +51,10 @@
       </div>
     </div>
 
-    <!-- 边缘滚动按钮：仅在该方向还有内容时显示；触屏横向滑动由原生 overflow 承载 -->
-    <button
-      v-show="canScrollLeft"
-      type="button"
-      class="year-nav year-nav-left h-8 w-8"
-      aria-label="向左滚动年份"
-      @click="scrollByPage(-1)"
-    >
-      <svg width="16" height="16" viewBox="0 0 16 16" fill="none"
-           stroke="currentColor" stroke-width="1.8"
-           stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M10 3L5 8l5 5" />
-      </svg>
-    </button>
     <button
       v-show="canScrollRight"
       type="button"
-      class="year-nav year-nav-right h-8 w-8"
+      class="year-nav h-8 w-8 shrink-0"
       aria-label="向右滚动年份"
       @click="scrollByPage(1)"
     >
@@ -94,10 +92,6 @@ const emit = defineEmits<{
 const rootEl = ref<HTMLElement | null>(null)
 const canScrollLeft = ref(false)
 const canScrollRight = ref(false)
-
-// 按钮 32px + 距边缘 4px + 与药丸间隙 4px：药丸滚动范围永不进入按钮浮层区，
-// 按钮消失时对应内边距同步移除，避免误点下方年份
-const NAV_RESERVE = 40
 
 function updateArrows() {
   const el = rootEl.value
@@ -173,28 +167,17 @@ watch(
 }
 
 .year-nav {
-  position: absolute;
-  top: 50%;
-  transform: translateY(-50%);
-  z-index: 10;
   display: flex;
   align-items: center;
   justify-content: center;
   border-radius: 9999px;
   border: 1px solid rgb(var(--color-line));
-  background: rgb(var(--color-surface) / 0.95);
+  background: rgb(var(--color-surface));
   color: rgb(var(--color-ink-2));
   box-shadow: 0 1px 4px rgb(0 0 0 / 0.12);
-  backdrop-filter: blur(2px);
 }
 .year-nav:hover {
   background: rgb(var(--color-surface-3));
-}
-.year-nav-left {
-  left: 0.25rem;
-}
-.year-nav-right {
-  right: 0.25rem;
 }
 @media (prefers-reduced-motion: reduce) {
   .year-nav {
