@@ -24,15 +24,16 @@
           </section>
 
           <div v-if="selectedYear !== null" class="mb-3 flex flex-wrap gap-3">
-            <!-- min-w 按 12 月一行所需宽度设定：空间不足时日块先整体换行，
-                 月块独占整行而非内部折行；max-w-full 保证窄屏收缩不横向溢出 -->
-            <section class="min-w-[44rem] max-w-full flex-1">
+            <!-- w-fit 让月块轮廓贴合 12 月药丸内容、12 月后不留白；shrink-0 + max-w-full：
+                 宽屏按内容宽度一行排满，窄屏收回容器宽、药丸内部折行而不横向溢出 -->
+            <section class="w-fit max-w-full shrink-0">
               <h2 class="mb-1 text-xs font-medium text-ink-2">按月</h2>
               <MonthBlock :counts="monthCounts" :selected-month="selectedMonth"
                           ariaLabel="按月选择" @select="onSelectMonth" />
             </section>
 
-            <section v-if="selectedMonth !== null" class="w-[20rem] max-w-full">
+            <!-- 日块紧随月块轮廓之后左对齐；空间不足时随 flex-wrap 整体换到下一行 -->
+            <section v-if="selectedMonth !== null" class="w-[20rem] max-w-full shrink-0">
               <h2 class="mb-1 text-xs font-medium text-ink-2">按日</h2>
               <DayBlock :year="selectedYear" :month="selectedMonth" :counts="dayCounts"
                         :selected-day="selectedDay" :frame-active="context === 'month'"
