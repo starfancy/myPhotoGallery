@@ -52,7 +52,7 @@ describe("TimelinePill", () => {
     expect(count.text()).toBe("")
   })
 
-  it("零照片禁用态与默认态拉开明度反差（浅 bg-surface-4 / 深 bg-surface-3）", () => {
+  it("零照片禁用态与默认态拉开明度反差（浅 bg-surface-4 / 深 bg-surface-3），不用禁用光标", () => {
     const w = mount(TimelinePill, {
       props: { label: "1月", count: 0, selected: false, size: "month",
                ariaLabel: "1月，无照片" },
@@ -62,6 +62,8 @@ describe("TimelinePill", () => {
     expect(cls).toContain("dark:bg-surface-3")
     // 旧的弱反差配色不得残留
     expect(cls).not.toContain("dark:bg-surface-2")
+    // 不可点格保持普通箭头指针，不用突兀的禁用光标
+    expect(cls).not.toContain("cursor-not-allowed")
   })
 
   it("muted 变体（邻月格）：透明填充透出容器底色，仍禁用且无边框变化", () => {
@@ -78,6 +80,7 @@ describe("TimelinePill", () => {
     expect(cls).toContain("text-ink-muted/50")
     // 不得使用普通禁用格的填充色
     expect(cls).not.toContain("bg-surface-4")
+    expect(cls).not.toContain("cursor-not-allowed")
   })
 
   it("muted 变体即使周末也弱化星期字，不显示周末强调蓝", () => {

@@ -59,11 +59,12 @@ const stateClasses = computed(() => {
   if (props.selected) return "border-transparent bg-primary text-white shadow-md -translate-y-[3px]"
   if (props.variant === "muted") {
     // 邻月格：透明填充透出日块/浮层底色；文字 50% 透明度进一步弱化，边框与禁用态一致
-    return "border-transparent bg-transparent text-ink-muted/50 cursor-not-allowed"
+    // 不用 cursor-not-allowed：保持普通箭头指针，视觉弱化已足够表达不可点
+    return "border-transparent bg-transparent text-ink-muted/50"
   }
   if (props.count === 0) {
     // 与默认态 surface-2 拉开明度：浅色用更深的 surface-4，深色用 surface-3（默认态为 surface-2）
-    return "border-transparent bg-surface-4 text-ink-muted cursor-not-allowed dark:bg-surface-3"
+    return "border-transparent bg-surface-4 text-ink-muted dark:bg-surface-3"
   }
   if (props.variant === "outline") {
     return "border-line-strong bg-transparent text-ink-2 hover:bg-surface-2"
