@@ -74,9 +74,21 @@ describe("TimelinePill", () => {
     const cls = btn.classes().join(" ")
     expect(cls).toContain("bg-transparent")
     expect(cls).toContain("border-transparent")
-    expect(cls).toContain("text-ink-muted")
+    // 文字比普通禁用格更淡（50% 透明度），弱化邻月格存在感
+    expect(cls).toContain("text-ink-muted/50")
     // 不得使用普通禁用格的填充色
     expect(cls).not.toContain("bg-surface-4")
+  })
+
+  it("muted 变体即使周末也弱化星期字，不显示周末强调蓝", () => {
+    const w = mount(TimelinePill, {
+      props: { label: "2", sublabel: "六", sublabelTone: "weekend",
+               count: 0, selected: false, size: "day", variant: "muted",
+               ariaLabel: "11月2日，上月日期，不可选" },
+    })
+    const subCls = w.find(".pill-sublabel").classes().join(" ")
+    expect(subCls).toContain("text-ink-muted/50")
+    expect(subCls).not.toContain("text-primary")
   })
 
   it("outline 变体带描边 class", () => {

@@ -58,8 +58,8 @@ const sizeClasses: Record<string, string> = {
 const stateClasses = computed(() => {
   if (props.selected) return "border-transparent bg-primary text-white shadow-md -translate-y-[3px]"
   if (props.variant === "muted") {
-    // 邻月格：透明填充透出日块/浮层底色，边框与禁用态保持一致
-    return "border-transparent bg-transparent text-ink-muted cursor-not-allowed"
+    // 邻月格：透明填充透出日块/浮层底色；文字 50% 透明度进一步弱化，边框与禁用态一致
+    return "border-transparent bg-transparent text-ink-muted/50 cursor-not-allowed"
   }
   if (props.count === 0) {
     // 与默认态 surface-2 拉开明度：浅色用更深的 surface-4，深色用 surface-3（默认态为 surface-2）
@@ -73,6 +73,8 @@ const stateClasses = computed(() => {
 
 const sublabelClasses = computed(() => {
   if (props.selected) return "text-white/85"
+  // 邻月格整体弱化：星期字与日期同透明度，不保留周末强调蓝
+  if (props.variant === "muted") return "text-ink-muted/50"
   if (props.sublabelTone === "weekend") return "text-primary dark:text-primary-text"
   return "text-ink-muted"
 })
