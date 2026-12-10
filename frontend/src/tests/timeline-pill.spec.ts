@@ -85,7 +85,7 @@ describe("TimelinePill", () => {
     expect(mon.find(".pill-sublabel").classes().join(" ")).toContain("text-ink-muted")
   })
 
-  it("月药丸标签竖排；日药丸紧凑：小圆角 rounded-lg、min-w-7、min-h-10", () => {
+  it("月药丸标签竖排；日药丸紧凑：圆角 rounded（4px）、min-w-7、min-h-10", () => {
     const m = mount(TimelinePill, {
       props: { label: "十一月", count: 4, selected: false, size: "month",
                ariaLabel: "11月，4 张" },
@@ -97,7 +97,8 @@ describe("TimelinePill", () => {
     })
     expect(d.find(".vtext").exists()).toBe(false)
     const cls = d.find("button").classes().join(" ")
-    expect(cls).toContain("rounded-lg")
+    expect(cls).toContain("rounded")
+    expect(cls).not.toContain("rounded-lg")
     expect(cls).toContain("min-w-7")
     expect(cls).toContain("min-h-10")
     // 月/年药丸保持 44px 触摸高度与较大圆角

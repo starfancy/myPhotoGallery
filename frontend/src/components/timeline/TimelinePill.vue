@@ -50,8 +50,8 @@ defineEmits<{ (e: "select"): void }>()
 const sizeClasses: Record<string, string> = {
   wide: "min-h-12 rounded-2xl px-5 text-base",
   month: "min-h-11 min-w-12 px-2 text-sm",
-  // 日格紧凑化：40px 高、28px 宽、8px 小圆角（月/年仍保持 44px 触摸热区）
-  day: "min-h-10 min-w-7 rounded-lg px-0.5 text-sm",
+  // 日格紧凑化：40px 高、28px 宽、4px 小圆角（月/年仍保持 44px 触摸热区）
+  day: "min-h-10 min-w-7 rounded px-0.5 text-sm",
 }
 
 const stateClasses = computed(() => {
