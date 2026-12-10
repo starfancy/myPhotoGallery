@@ -90,6 +90,43 @@ describe("YearStrip", () => {
     expect((right.element as HTMLElement).style.display).toBe("none")
   })
 
+  it("按钮出现的方向给滚动容器留出等宽内边距，药丸不进入按钮浮层区", async () => {
+    const w = mount(YearStrip, {
+      props: { items: ITEMS, selectedKey: null, ariaLabel: "按年选择" },
+    })
+    const el = mockScrollGeometry(w, 1000, 400)
+    Object.defineProperty(el, "scrollLeft", { configurable: true, writable: true, value: 0 })
+    el.dispatchEvent(new Event("scroll"))
+    await flushPromises()
+    // 仅右侧可滚：只留右内边距，左侧为 0
+    expect((el as HTMLElement).style.paddingRight).toBe("40px")
+    expect((el as HTMLElement).style.paddingLeft).toBe("0px")
+
+    Object.defineProperty(el, "scrollLeft", { configurable: true, writable: true, value: 300 })
+    el.dispatchEvent(new Event("scroll"))
+    await flushPromises()
+    // 中段两侧都可滚：两侧都留保留区
+    expect((el as HTMLElement).style.paddingLeft).toBe("40px")
+    expect((el as HTMLElement).style.paddingRight).toBe("40px")
+
+    Object.defineProperty(el, "scrollLeft", {
+      configurable: true, writable: true, value: 1000 - 400,
+    })
+    el.dispatchEvent(new Event("scroll"))
+    await flushPromises()
+    expect((el as HTMLElement).style.paddingLeft).toBe("40px")
+    expect((el as HTMLElement).style.paddingRight).toBe("0px")
+  })
+
+  it("边缘按钮收窄为 32px（w-8）", () => {
+    const w = mount(YearStrip, {
+      props: { items: ITEMS, selectedKey: null, ariaLabel: "按年选择" },
+    })
+    const nav = w.find(".year-nav")
+    expect(nav.classes().join(" ")).toContain("w-8")
+    expect(nav.classes().join(" ")).not.toContain("w-9")
+  })
+
   it("点右箭头以容器宽度的 80% 向右滚动，点左箭头反向", async () => {
     const scrollBySpy = vi.fn()
     const original = Element.prototype.scrollBy

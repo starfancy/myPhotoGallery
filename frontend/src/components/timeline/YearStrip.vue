@@ -5,6 +5,10 @@
       class="year-scroll overflow-x-auto"
       role="group"
       :aria-label="ariaLabel"
+      :style="{
+        paddingLeft: canScrollLeft ? `${NAV_RESERVE}px` : '0px',
+        paddingRight: canScrollRight ? `${NAV_RESERVE}px` : '0px',
+      }"
       @scroll="updateArrows"
     >
       <div class="flex w-max items-center pb-1">
@@ -39,7 +43,7 @@
     <button
       v-show="canScrollLeft"
       type="button"
-      class="year-nav year-nav-left"
+      class="year-nav year-nav-left h-8 w-8"
       aria-label="向左滚动年份"
       @click="scrollByPage(-1)"
     >
@@ -52,7 +56,7 @@
     <button
       v-show="canScrollRight"
       type="button"
-      class="year-nav year-nav-right"
+      class="year-nav year-nav-right h-8 w-8"
       aria-label="向右滚动年份"
       @click="scrollByPage(1)"
     >
@@ -90,6 +94,10 @@ const emit = defineEmits<{
 const rootEl = ref<HTMLElement | null>(null)
 const canScrollLeft = ref(false)
 const canScrollRight = ref(false)
+
+// 按钮 32px + 距边缘 4px + 与药丸间隙 4px：药丸滚动范围永不进入按钮浮层区，
+// 按钮消失时对应内边距同步移除，避免误点下方年份
+const NAV_RESERVE = 40
 
 function updateArrows() {
   const el = rootEl.value
@@ -170,8 +178,6 @@ watch(
   transform: translateY(-50%);
   z-index: 10;
   display: flex;
-  height: 2.25rem;
-  width: 2.25rem;
   align-items: center;
   justify-content: center;
   border-radius: 9999px;
