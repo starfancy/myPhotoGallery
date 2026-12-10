@@ -673,6 +673,7 @@ Expected: FAIL（模块不存在）
 <template>
   <button
     type="button"
+    @click="$emit('select')"
     :disabled="count === 0"
     :aria-pressed="selected"
     :aria-label="ariaLabel"
