@@ -64,6 +64,21 @@ describe("TimelinePill", () => {
     expect(cls).not.toContain("dark:bg-surface-2")
   })
 
+  it("muted 变体（邻月格）：透明填充透出容器底色，仍禁用且无边框变化", () => {
+    const w = mount(TimelinePill, {
+      props: { label: "30", count: 0, selected: false, size: "day",
+               variant: "muted", ariaLabel: "11月30日，上月日期，不可选" },
+    })
+    const btn = w.find("button")
+    expect(btn.attributes("disabled")).toBeDefined()
+    const cls = btn.classes().join(" ")
+    expect(cls).toContain("bg-transparent")
+    expect(cls).toContain("border-transparent")
+    expect(cls).toContain("text-ink-muted")
+    // 不得使用普通禁用格的填充色
+    expect(cls).not.toContain("bg-surface-4")
+  })
+
   it("outline 变体带描边 class", () => {
     const w = mount(TimelinePill, {
       props: { label: "未知日期", count: 5, selected: false, size: "wide",

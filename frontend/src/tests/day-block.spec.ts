@@ -48,8 +48,14 @@ describe("DayBlock 折叠/展开", () => {
     expect(feb26.attributes("disabled")).toBeDefined()
     expect(feb26.attributes("aria-label")).toContain("上月")
     expect(feb26.attributes("aria-label")).toContain("不可选")
+    // 邻月格透明填充（透出日块底色），不用普通禁用格的深色填充
+    expect(feb26.classes().join(" ")).toContain("bg-transparent")
+    expect(feb26.classes().join(" ")).not.toContain("bg-surface-4")
     await feb26.trigger("click")
     expect(w.emitted("select")).toBeUndefined()
+    // 当月零照片日仍走普通禁用深填充，与邻月格可区分
+    const mar1 = cells.find((b) => b.attributes("aria-label")?.startsWith("1日"))!
+    expect(mar1.classes().join(" ")).toContain("bg-surface-4")
   })
 
   it("折叠行直接点当月有照片日：emit 日期且保持折叠", async () => {

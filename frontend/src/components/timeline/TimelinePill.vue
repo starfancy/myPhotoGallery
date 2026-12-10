@@ -38,7 +38,8 @@ const props = withDefaults(defineProps<{
   selected: boolean
   size: "wide" | "month" | "day"
   ariaLabel: string
-  variant?: "fill" | "outline"
+  // fill=默认填充；outline=未知日期描边；muted=邻月格，透明填充透出日块底色
+  variant?: "fill" | "outline" | "muted"
 }>(), {
   sublabel: "",
   sublabelTone: "normal",
@@ -56,6 +57,10 @@ const sizeClasses: Record<string, string> = {
 
 const stateClasses = computed(() => {
   if (props.selected) return "border-transparent bg-primary text-white shadow-md -translate-y-[3px]"
+  if (props.variant === "muted") {
+    // 邻月格：透明填充透出日块/浮层底色，边框与禁用态保持一致
+    return "border-transparent bg-transparent text-ink-muted cursor-not-allowed"
+  }
   if (props.count === 0) {
     // 与默认态 surface-2 拉开明度：浅色用更深的 surface-4，深色用 surface-3（默认态为 surface-2）
     return "border-transparent bg-surface-4 text-ink-muted cursor-not-allowed dark:bg-surface-3"
