@@ -127,6 +127,11 @@ describe("TimelineView 三级选择器与 URL 状态", () => {
     const monthSection = w.findComponent(MonthBlock).element.closest("div.flex.flex-wrap")
     expect(monthSection).not.toBeNull()
     expect(monthSection!.contains(w.findComponent(DayBlock).element)).toBe(true)
+    // 月块最小宽度按「12 月一行」设定（44rem）：宽度不足时日块先整体换行，
+    // 而不是月块内部先折行；max-w-full 保证窄屏下收缩回容器不横向溢出
+    const monthWrap = w.findComponent(MonthBlock).element.closest("section")!
+    expect(monthWrap.className).toContain("min-w-[44rem]")
+    expect(monthWrap.className).toContain("max-w-full")
   })
 
   it("点年进入年视图：写 year query、不请求图片、月块显日块隐", async () => {

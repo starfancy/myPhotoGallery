@@ -24,7 +24,9 @@
           </section>
 
           <div v-if="selectedYear !== null" class="mb-3 flex flex-wrap gap-3">
-            <section class="min-w-[16rem] flex-1">
+            <!-- min-w 按 12 月一行所需宽度设定：空间不足时日块先整体换行，
+                 月块独占整行而非内部折行；max-w-full 保证窄屏收缩不横向溢出 -->
+            <section class="min-w-[44rem] max-w-full flex-1">
               <h2 class="mb-1 text-xs font-medium text-ink-2">按月</h2>
               <MonthBlock :counts="monthCounts" :selected-month="selectedMonth"
                           ariaLabel="按月选择" @select="onSelectMonth" />
