@@ -21,3 +21,6 @@ backend/models/
 
 # 原型验证脚本与模型（~900MB，不进 git）
 prototypes/
+
+# SDD 工作流草稿（brief/report/diff/诊断脚本），不进版本库
+.superpowers/
