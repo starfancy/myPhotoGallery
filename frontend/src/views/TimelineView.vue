@@ -96,7 +96,8 @@
 
           <!-- 换日/换月保留旧网格，避免文档高度悬崖式骤降把 scrollY 钳到 0 -->
           <div v-if="loading && !images.length" class="text-sm text-ink-2" role="status">加载中...</div>
-          <div v-else-if="!images.length" class="mt-8 text-center text-ink-2" role="status">
+          <div v-else-if="!images.length && ['date', 'month', 'unknown'].includes(context)"
+               class="mt-8 text-center text-ink-2" role="status">
             {{ emptyText }}
           </div>
           <component :is="gridComponent" v-if="images.length" :items="images"

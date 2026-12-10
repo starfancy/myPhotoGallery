@@ -8,6 +8,7 @@ from myphoto.services.timeline import (
     PAGE_SIZE,
     accessible_gallery_ids,
     list_timeline_images,
+    month_bounds,
     parse_day,
     parse_month,
 )
@@ -58,6 +59,7 @@ async def timeline_images(
     if month is not None:
         try:
             parse_month(month)
+            month_bounds(month)
         except ValueError:
             raise AppError("bad_request", 400, "month must be YYYY-MM")
 

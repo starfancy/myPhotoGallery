@@ -6,7 +6,7 @@
     :aria-pressed="selected"
     :aria-label="ariaLabel"
     class="timeline-pill flex shrink-0 flex-col items-center justify-center gap-0.5 rounded-xl border transition-all duration-150"
-    :class="[sizeClasses[size], stateClasses, variantClasses]"
+    :class="[sizeClasses[size], stateClasses]"
   >
     <span :class="{ vtext: size === 'month' }" class="leading-tight">{{ label }}</span>
     <span
@@ -54,14 +54,10 @@ const stateClasses = computed(() => {
   if (props.count === 0) {
     return "border-transparent bg-surface-3 text-ink-muted cursor-not-allowed dark:bg-surface-2"
   }
-  return "bg-surface-2 text-ink-2 hover:bg-surface-3"
-})
-
-const variantClasses = computed(() => {
-  if (props.selected || props.count === 0) return "border-transparent"
-  return props.variant === "outline"
-    ? "border-line-strong bg-transparent hover:bg-surface-2"
-    : "border-transparent"
+  if (props.variant === "outline") {
+    return "border-line-strong bg-transparent text-ink-2 hover:bg-surface-2"
+  }
+  return "border-transparent bg-surface-2 text-ink-2 hover:bg-surface-3"
 })
 
 const sublabelClasses = computed(() => {

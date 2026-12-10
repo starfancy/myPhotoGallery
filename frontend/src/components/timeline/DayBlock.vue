@@ -74,3 +74,11 @@ function dayAria(d: DayCell): string {
   return n > 0 ? `${d.day}日，${week}，${n} 张` : `${d.day}日，${week}，无照片`
 }
 </script>
+
+<style scoped>
+@media (prefers-reduced-motion: reduce) {
+  .day-frame {
+    transition: none;
+  }
+}
+</style>

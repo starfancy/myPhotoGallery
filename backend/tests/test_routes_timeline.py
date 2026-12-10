@@ -243,6 +243,30 @@ def test_images_pagination_and_scoping(app_client):
     assert {it["gallery_name"] for it in body["items"]} == {"G1"}
 
 
+def test_images_month_mode_viewer_scoped(app_client):
+    c, app = app_client
+    day2 = _day_ts(2024, 3, 2)
+    day3 = _day_ts(2024, 3, 3)
+    c.portal.call(_seed, app, [
+        ("G1", [(day2 + i, day2 + i) for i in range(3)]),
+        ("G2", [(day3 + i, day3 + i) for i in range(2)]),
+    ])
+    g1 = c.get("/api/galleries").json()
+    gid = next(g["id"] for g in g1 if g["name"] == "G1")
+    r = c.post("/api/admin/users", json={
+        "username": "vmonth", "role": "viewer",
+        "access_scope": "remote_allowed", "gallery_ids": [gid],
+    })
+    assert r.status_code == 201
+    pw = r.json()["initial_password"]
+    c.post("/api/auth/logout")
+    assert c.post("/api/auth/login",
+                  json={"username": "vmonth", "password": pw}).status_code == 200
+    body = c.get("/api/timeline/images", params={"month": "2024-03"}).json()
+    assert body["total"] == 3
+    assert all(it["gallery_name"] == "G1" for it in body["items"])
+
+
 def test_images_month_mode_boundary_and_order(app_client):
     from myphoto.services.timeline import month_bounds
     c, app = app_client
@@ -279,6 +303,9 @@ def test_images_month_validation_and_mutex(app_client):
                  params={"month": "2024-13"}).status_code == 400
     assert c.get("/api/timeline/images",
                  params={"month": "abc"}).status_code == 400
+    # 年 0000 通过正则但 datetime(0, 1, 1) 不可构造：必须 400 而非 500
+    assert c.get("/api/timeline/images",
+                 params={"month": "0000-01"}).status_code == 400
     # 原 date+unknown 互斥仍然 400（回归）
     assert c.get("/api/timeline/images",
                  params={"date": "2024-03-12", "unknown": 1}).status_code == 400

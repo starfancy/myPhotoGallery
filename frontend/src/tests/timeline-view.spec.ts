@@ -134,6 +134,7 @@ describe("TimelineView 三级选择器与 URL 状态", () => {
     expect(w.findComponent(MonthBlock).exists()).toBe(true)
     expect(w.findComponent(DayBlock).exists()).toBe(false)
     expect(w.text()).toContain("请选择月份查看照片")
+    expect(w.text()).not.toContain("没有照片")
     const callsAfter = fetchFn.mock.calls.filter((c) =>
       String(c[0]).includes("/api/timeline/images")).length
     expect(callsAfter).toBe(callsBefore)
@@ -180,6 +181,7 @@ describe("TimelineView 三级选择器与 URL 状态", () => {
     expect(months.every((b) => b.attributes("disabled") !== undefined)).toBe(true)
     expect(w.findComponent(DayBlock).exists()).toBe(false)
     expect(w.text()).toContain("请选择月份查看照片")
+    expect(w.text()).not.toContain("没有照片")
   })
 
   it("多参并存按 date>month>year 归一", async () => {
