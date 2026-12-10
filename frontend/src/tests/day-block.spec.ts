@@ -3,16 +3,21 @@ import { describe, expect, it } from "vitest"
 import DayBlock from "../components/timeline/DayBlock.vue"
 
 describe("DayBlock", () => {
-  it("2024-03 共 31 天，周一切组：首组残周 1-3（五六日），共 5 组", () => {
+  it("固定 7 列星期网格；2024-03 共 31 天，首日周五落在第 5 列、周一归第 1 列", () => {
     const w = mount(DayBlock, {
       props: { year: 2024, month: 3, counts: { 12: 88 }, selectedDay: null,
                frameActive: false, ariaLabel: "按日选择" },
     })
     expect(w.findAll("button")).toHaveLength(31)
-    const groups = w.findAll(".day-week-group")
-    expect(groups).toHaveLength(5)
-    expect(groups[0].findAll("button").map((b) => b.text().charAt(0))).toEqual(
-      ["1", "2", "3"])
+    const grid = w.find(".grid-cols-7")
+    expect(grid.exists()).toBe(true)
+    // 旧的可变宽周组容器已移除，换行后也必须按星期列对齐
+    expect(w.find(".day-week-group").exists()).toBe(false)
+    const buttons = w.findAll("button")
+    // 3 月 1 日周五 → 第 5 列；3 月 3 日周日 → 第 7 列；3 月 4 日周一 → 第 1 列
+    expect(buttons[0].element.style.gridColumnStart).toBe("5")
+    expect(buttons[2].element.style.gridColumnStart).toBe("7")
+    expect(buttons[3].element.style.gridColumnStart).toBe("1")
   })
 
   it("闰年 2024-02 有 29 天；平年 2023-02 有 28 天", () => {
@@ -55,17 +60,26 @@ describe("DayBlock", () => {
     expect(w.emitted("select")?.[0]).toEqual([12])
   })
 
-  it("frameActive 时外框为强调色；选中日 aria-pressed", () => {
+  it("月视图外框为柔蓝描边+淡蓝底；常态中性描边；选中日 aria-pressed", () => {
     const inactive = mount(DayBlock, {
       props: { year: 2024, month: 3, counts: { 12: 88 }, selectedDay: null,
                frameActive: false, ariaLabel: "按日选择" },
     })
-    expect(inactive.find(".day-frame").classes()).not.toContain("border-primary")
+    const frameCls = inactive.find(".day-frame").classes().join(" ")
+    expect(frameCls).toContain("border-line")
+    expect(frameCls).not.toContain("border-primary")
+
     const active = mount(DayBlock, {
       props: { year: 2024, month: 3, counts: { 12: 88 }, selectedDay: null,
                frameActive: true, ariaLabel: "按日选择" },
     })
-    expect(active.find(".day-frame").classes()).toContain("border-primary")
+    const activeCls = active.find(".day-frame").classes().join(" ")
+    expect(activeCls).toContain("border-primary/40")
+    expect(activeCls).toContain("bg-primary/5")
+    expect(activeCls).toContain("shadow-sm")
+    // 不得残留攻击性的纯蓝实描边
+    expect(activeCls.split(" ")).not.toContain("border-primary")
+
     const picked = mount(DayBlock, {
       props: { year: 2024, month: 3, counts: { 12: 88 }, selectedDay: 12,
                frameActive: false, ariaLabel: "按日选择" },

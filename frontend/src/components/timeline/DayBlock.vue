@@ -1,25 +1,27 @@
 <template>
   <div
     class="day-frame rounded-2xl border p-3 transition-colors duration-150"
-    :class="frameActive ? 'border-primary' : 'border-line'"
+    :class="frameActive
+      ? 'border-primary/40 bg-primary/5 shadow-sm dark:bg-primary-soft/30'
+      : 'border-line'"
     role="group"
     :aria-label="ariaLabel"
   >
-    <div class="flex flex-wrap gap-x-4 gap-y-2">
-      <div v-for="(wk, i) in weeks" :key="i" class="day-week-group flex shrink-0 gap-2">
-        <TimelinePill
-          v-for="d in wk"
-          :key="d.day"
-          :label="String(d.day)"
-          :sublabel="d.weekLabel"
-          :sublabel-tone="d.weekday === 0 || d.weekday === 6 ? 'weekend' : 'normal'"
-          :count="counts[d.day] ?? 0"
-          :selected="d.day === selectedDay"
-          size="day"
-          :ariaLabel="dayAria(d)"
-          @select="emit('select', d.day)"
-        />
-      </div>
+    <!-- 固定 7 列星期网格：每个日期按星期落在固定列，换行后上下始终按星期对齐 -->
+    <div class="grid grid-cols-7 gap-2">
+      <TimelinePill
+        v-for="d in days"
+        :key="d.day"
+        :label="String(d.day)"
+        :sublabel="d.weekLabel"
+        :sublabel-tone="d.weekday === 0 || d.weekday === 6 ? 'weekend' : 'normal'"
+        :count="counts[d.day] ?? 0"
+        :selected="d.day === selectedDay"
+        size="day"
+        :ariaLabel="dayAria(d)"
+        :style="{ gridColumnStart: d.weekdayColumn }"
+        @select="emit('select', d.day)"
+      />
     </div>
   </div>
 </template>
@@ -33,6 +35,7 @@ const WEEK_LABELS = ["日", "一", "二", "三", "四", "五", "六"]
 interface DayCell {
   day: number
   weekday: number  // 0=周日 ... 6=周六
+  weekdayColumn: number  // 周一为第 1 列 … 周日为第 7 列
   weekLabel: string
 }
 
@@ -53,19 +56,11 @@ const days = computed<DayCell[]>(() => {
   const out: DayCell[] = []
   for (let d = 1; d <= last; d++) {
     const weekday = new Date(props.year, props.month - 1, d).getDay()
-    out.push({ day: d, weekday, weekLabel: WEEK_LABELS[weekday] })
+    // getDay：周日 0 … 周六 6；映射为周一开头的 1..7 列
+    const weekdayColumn = ((weekday + 6) % 7) + 1
+    out.push({ day: d, weekday, weekdayColumn, weekLabel: WEEK_LABELS[weekday] })
   }
   return out
-})
-
-// 周一为一周起点：每个周一（或首日前置）开新组，组内不折断，换行只发生在组间
-const weeks = computed<DayCell[][]>(() => {
-  const groups: DayCell[][] = []
-  for (const d of days.value) {
-    if (d.weekday === 1 || groups.length === 0) groups.push([])
-    groups[groups.length - 1].push(d)
-  }
-  return groups
 })
 
 function dayAria(d: DayCell): string {

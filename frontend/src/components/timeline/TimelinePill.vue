@@ -46,7 +46,8 @@ defineEmits<{ (e: "select"): void }>()
 const sizeClasses: Record<string, string> = {
   wide: "min-h-12 rounded-2xl px-5 text-base",
   month: "min-h-11 min-w-12 px-2 text-sm",
-  day: "min-h-11 min-w-10 px-1 text-sm",
+  // min-w-9（36px）：7 列网格在 360px 窄屏也能容纳；触摸高度仍保持 44px
+  day: "min-h-11 min-w-9 px-1 text-sm",
 }
 
 const stateClasses = computed(() => {
