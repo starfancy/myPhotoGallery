@@ -92,7 +92,7 @@ interface DayCell {
 | 浮层 | `bg-surface` 实底 + `border-line` + `shadow-lg`，与外框同圆角 |
 | 邻月格 | 复用零照片禁用态（浅 `bg-surface-4` / 深 `dark:bg-surface-3`，`text-ink-muted`） |
 | 展开按钮 | `border-line bg-surface-2 hover:bg-surface-3`，chevron 用 `text-ink-2` |
-| 过渡 | 浮层显隐用 opacity/transform 短过渡；`prefers-reduced-motion: reduce` 下瞬时 |
+| 过渡 | 浮层 v-if 瞬时显隐（不做进场动画，避免 Transition 复杂度与焦点竞态）；仅展开按钮 chevron 有 150ms 旋转过渡，`prefers-reduced-motion: reduce` 下该过渡降级为 none |
 
 ## 5. 边界状态
 
