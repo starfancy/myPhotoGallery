@@ -29,8 +29,8 @@ export interface DayPage {
   page_size: number
 }
 
-/** "unknown" 或 "date:YYYY-MM-DD" */
-export type DayKey = string
+/** "unknown" | "date:YYYY-MM-DD" | "month:YYYY-MM" */
+export type TimelineKey = string
 
 export const PAGE_SIZE = 200
 const CACHE_MAX = 20
@@ -43,7 +43,7 @@ interface CacheEntry {
 
 export const useTimelineStore = defineStore("timeline", () => {
   const tree = ref<TimelineTree | null>(null)
-  const cache = ref(new Map<DayKey, CacheEntry>())
+  const cache = ref(new Map<TimelineKey, CacheEntry>())
 
   async function fetchTree(signal?: AbortSignal): Promise<TimelineTree> {
     const t = await apiGet<TimelineTree>("/api/timeline/tree", signal)
@@ -53,7 +53,7 @@ export const useTimelineStore = defineStore("timeline", () => {
 
   function evict() {
     while (cache.value.size > CACHE_MAX) {
-      let oldestKey: DayKey | null = null
+      let oldestKey: TimelineKey | null = null
       let oldest = Infinity
       for (const [k, v] of cache.value) {
         if (v.atime < oldest) {
@@ -66,7 +66,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     }
   }
 
-  async function loadDay(key: DayKey, page: number): Promise<DayPage> {
+  async function loadImages(key: TimelineKey, page: number): Promise<DayPage> {
     let entry = cache.value.get(key)
     if (!entry) {
       entry = { pages: new Map(), total: 0, atime: Date.now() }
@@ -80,6 +80,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     }
     const params = new URLSearchParams({ page: String(page) })
     if (key === "unknown") params.set("unknown", "1")
+    else if (key.startsWith("month:")) params.set("month", key.slice("month:".length))
     else params.set("date", key.slice("date:".length))
     const r = await apiGet<DayPage>(`/api/timeline/images?${params}`)
     entry.pages.set(page, r.items)
@@ -88,7 +89,7 @@ export const useTimelineStore = defineStore("timeline", () => {
     return r
   }
 
-  function invalidate(key: DayKey) {
+  function invalidate(key: TimelineKey) {
     cache.value.delete(key)
   }
 
@@ -96,5 +97,5 @@ export const useTimelineStore = defineStore("timeline", () => {
     cache.value.clear()
   }
 
-  return { tree, cache, fetchTree, loadDay, invalidate, clearAll }
+  return { tree, cache, fetchTree, loadImages, invalidate, clearAll }
 })
