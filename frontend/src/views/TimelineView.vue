@@ -23,18 +23,20 @@
                        ariaLabel="按年选择" @select="onSelectYear" />
           </section>
 
-          <section v-if="selectedYear !== null" class="mb-3">
-            <h2 class="mb-1 text-xs font-medium text-ink-2">按月</h2>
-            <MonthBlock :counts="monthCounts" :selected-month="selectedMonth"
-                        ariaLabel="按月选择" @select="onSelectMonth" />
-          </section>
+          <div v-if="selectedYear !== null" class="mb-3 flex flex-wrap gap-3">
+            <section class="min-w-[16rem] flex-1">
+              <h2 class="mb-1 text-xs font-medium text-ink-2">按月</h2>
+              <MonthBlock :counts="monthCounts" :selected-month="selectedMonth"
+                          ariaLabel="按月选择" @select="onSelectMonth" />
+            </section>
 
-          <section v-if="selectedYear !== null && selectedMonth !== null" class="mb-4">
-            <h2 class="mb-1 text-xs font-medium text-ink-2">按日</h2>
-            <DayBlock :year="selectedYear" :month="selectedMonth" :counts="dayCounts"
-                      :selected-day="selectedDay" :frame-active="context === 'month'"
-                      ariaLabel="按日选择" @select="onSelectDay" />
-          </section>
+            <section v-if="selectedMonth !== null" class="w-[20rem] max-w-full">
+              <h2 class="mb-1 text-xs font-medium text-ink-2">按日</h2>
+              <DayBlock :year="selectedYear" :month="selectedMonth" :counts="dayCounts"
+                        :selected-day="selectedDay" :frame-active="context === 'month'"
+                        ariaLabel="按日选择" @select="onSelectDay" />
+            </section>
+          </div>
 
           <div v-if="contextSummary" class="mb-2 text-sm text-ink-2">{{ contextSummary }}</div>
           <div v-else-if="context === 'year'" class="mb-2 text-sm text-ink-2" role="status">

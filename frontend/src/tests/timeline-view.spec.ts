@@ -120,6 +120,13 @@ describe("TimelineView 三级选择器与 URL 状态", () => {
     expect(w.findComponent(MonthBlock).exists()).toBe(true)
     expect(w.findComponent(DayBlock).exists()).toBe(true)
     expect(w.findAll("img").some((im) => im.attributes("alt") === "p30.jpg")).toBe(true)
+    // 月/日块同处一个 flex-wrap 容器，行宽不够可整体换行
+    const layout = w.findAll("section").find((s) =>
+      s.findComponent(MonthBlock).exists() && s.findComponent(DayBlock).exists())
+    expect(layout).toBeUndefined()  // 两者各自是 section，被同一个 flex 父 div 包裹
+    const monthSection = w.findComponent(MonthBlock).element.closest("div.flex.flex-wrap")
+    expect(monthSection).not.toBeNull()
+    expect(monthSection!.contains(w.findComponent(DayBlock).element)).toBe(true)
   })
 
   it("点年进入年视图：写 year query、不请求图片、月块显日块隐", async () => {
@@ -164,15 +171,26 @@ describe("TimelineView 三级选择器与 URL 状态", () => {
     expect(frameCls).toContain("bg-primary/5")
   })
 
-  it("点日写 date query；零照片日禁用不可点", async () => {
+  it("点日写 date query；零照片日禁用不可点（经展开浮层）", async () => {
     const { w, router } = await mountView({ month: "2024-03" })
     await flushPromises()
-    const days = w.findComponent(DayBlock).findAll("button")
-    expect(days[0].attributes("disabled")).toBeDefined()  // 3 月 1 日无照片
-    await days[11].trigger("click")                       // 12 日有照片
+    const dayBlock = w.findComponent(DayBlock)
+    // 折叠态只有一周 + 展开按钮，默认无浮层
+    expect(dayBlock.find("#day-popover").exists()).toBe(false)
+    await dayBlock.find('[aria-label="展开完整日历"]').trigger("click")
+    await flushPromises()
+    const popButtons = dayBlock.findAll("#day-popover button[aria-pressed]")
+    // 3 月 1 日无照片：浮层中禁用
+    const day1 = popButtons.find((b) => b.attributes("aria-label")?.startsWith("1日"))!
+    expect(day1.attributes("disabled")).toBeDefined()
+    // 3 月 12 日有照片
+    const day12 = popButtons.find((b) => b.attributes("aria-label")?.startsWith("12日"))!
+    await day12.trigger("click")
     await flushPromises()
     expect(router.currentRoute.value.query.date).toBe("2024-03-12")
     expect(router.currentRoute.value.query.month).toBeUndefined()
+    // 选中后浮层自动折叠
+    expect(dayBlock.find("#day-popover").exists()).toBe(false)
   })
 
   it("?year= 深链反选年；不存在年份 12 月全禁用且不改 URL", async () => {
