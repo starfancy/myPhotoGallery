@@ -1,10 +1,9 @@
-import { readFileSync } from "node:fs"
-import { resolve } from "node:path"
 import { describe, expect, it } from "vitest"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 
-// vitest 在 jsdom 下 import.meta.url 是 http 协议，不能直接喂给 readFileSync；
-// 测试运行 cwd 固定为 frontend/（见 vitest.config.ts）
-const css = readFileSync(resolve(process.cwd(), "src/styles/base.css"), "utf8")
+// 与 theme-guard.spec 同模式：node 能力由 tests/node-builtins.d.ts 补最小声明
+const css = readFileSync(join(__dirname, "..", "styles", "base.css"), "utf-8")
 
 describe("base.css 按钮背景重置的特异性", () => {
   it("用 :where() 包裹按钮重置，保证 UnoCSS bg-* 工具类能覆盖 transparent", () => {

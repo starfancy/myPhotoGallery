@@ -64,29 +64,29 @@ describe("YearStrip", () => {
     const left = w.find('[aria-label="向左滚动年份"]')
     const right = w.find('[aria-label="向右滚动年份"]')
     // jsdom 初始几何全 0：不可滚动，两箭头隐藏
-    expect(left.element.style.display).toBe("none")
-    expect(right.element.style.display).toBe("none")
+    expect((left.element as HTMLElement).style.display).toBe("none")
+    expect((right.element as HTMLElement).style.display).toBe("none")
 
     const el = mockScrollGeometry(w, 1000, 400)
     Object.defineProperty(el, "scrollLeft", { configurable: true, writable: true, value: 0 })
     el.dispatchEvent(new Event("scroll"))
     await flushPromises()
-    expect(left.element.style.display).toBe("none")
-    expect(right.element.style.display).not.toBe("none")
+    expect((left.element as HTMLElement).style.display).toBe("none")
+    expect((right.element as HTMLElement).style.display).not.toBe("none")
 
     Object.defineProperty(el, "scrollLeft", { configurable: true, writable: true, value: 300 })
     el.dispatchEvent(new Event("scroll"))
     await flushPromises()
-    expect(left.element.style.display).not.toBe("none")
-    expect(right.element.style.display).not.toBe("none")
+    expect((left.element as HTMLElement).style.display).not.toBe("none")
+    expect((right.element as HTMLElement).style.display).not.toBe("none")
 
     Object.defineProperty(el, "scrollLeft", {
       configurable: true, writable: true, value: 1000 - 400,
     })
     el.dispatchEvent(new Event("scroll"))
     await flushPromises()
-    expect(left.element.style.display).not.toBe("none")
-    expect(right.element.style.display).toBe("none")
+    expect((left.element as HTMLElement).style.display).not.toBe("none")
+    expect((right.element as HTMLElement).style.display).toBe("none")
   })
 
   it("点右箭头以容器宽度的 80% 向右滚动，点左箭头反向", async () => {

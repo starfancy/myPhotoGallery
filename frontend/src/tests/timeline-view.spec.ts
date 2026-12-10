@@ -158,9 +158,10 @@ describe("TimelineView 三级选择器与 URL 状态", () => {
     expect(router.currentRoute.value.query.month).toBe("2024-03")
     expect(router.currentRoute.value.query.date).toBeUndefined()
     expect(w.findAll("img").some((im) => im.attributes("alt") === "p40.jpg")).toBe(true)
-    // 月视图：日块外框选中态
-    expect(w.findComponent(DayBlock).find(".day-frame").classes())
-      .toContain("border-primary")
+    // 月视图：日块外框为柔蓝描边+淡蓝底选中态
+    const frameCls = w.findComponent(DayBlock).find(".day-frame").classes().join(" ")
+    expect(frameCls).toContain("border-primary/40")
+    expect(frameCls).toContain("bg-primary/5")
   })
 
   it("点日写 date query；零照片日禁用不可点", async () => {
