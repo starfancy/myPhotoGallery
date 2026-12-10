@@ -59,7 +59,7 @@ export function justifiedRows(
 
 export const MASONRY_TARGET_COLUMN_WIDTH = 280
 export const MASONRY_MIN_COLUMNS = 2
-export const MASONRY_MAX_COLUMNS = 6
+export const MASONRY_MAX_COLUMNS = 8
 /** 基础行轨道高度；图片高度按它取整定跨度，误差由 object-cover 吸收 */
 export const MASONRY_ROW_UNIT = 4
 
@@ -114,7 +114,7 @@ export function masonryLayout<T extends LayoutInput>(
 ): MasonryLayout<T> {
   const columns = masonryColumns(containerWidth, targetColumnWidth, gap)
   const naturalWidth = Math.max(0, (containerWidth - gap * (columns - 1)) / columns)
-  // 宽屏下列数触顶 6，自然列宽会超过 600：封顶后由组件居中、两侧留白
+  // 宽屏下列数触顶 8，自然列宽会超过 600：封顶后由组件居中、两侧留白
   const columnWidth = Math.min(naturalWidth, MASONRY_MAX_COLUMN_WIDTH)
   // 随 gap 推导高度封顶跨度，保证实际盒高 K*unit + (K-1)*gap ≤ CELL_MAX_EDGE
   const maxSpan = Math.floor((CELL_MAX_EDGE + gap) / (MASONRY_ROW_UNIT + gap))

@@ -69,8 +69,8 @@ describe("masonryLayout", () => {
   })
 
   it("caps column width at 600px on very wide containers", () => {
-    // 4K 容器自然列宽约 620px，必须压到 600 封顶
-    const laid = masonryLayout([{ w: 3, h: 2 }], 3816, 16)
+    // 8 列触顶 600 需容器 ≥ 8*600+7*16=4912：5000 容器自然列宽 611，压到 600 封顶
+    const laid = masonryLayout([{ w: 3, h: 2 }], 5000, 16)
     expect(laid.columns).toBe(MASONRY_MAX_COLUMNS)
     expect(laid.columnWidth).toBeLessThanOrEqual(MASONRY_MAX_COLUMN_WIDTH)
     expect(laid.columnWidth).toBe(MASONRY_MAX_COLUMN_WIDTH)

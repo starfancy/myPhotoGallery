@@ -85,8 +85,8 @@ describe("MasonryGrid", () => {
   })
 
   it("hands the (capped) column width to every cell as the img slot width", async () => {
-    // 4K 宽容器：自然列宽 622.7 → 封顶 600；sizes 须为精确像素槽
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(3816)
+    // 5000 宽容器：8 列自然列宽 611 → 封顶 600；sizes 须为精确像素槽
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(5000)
     const w = await mountGrid("viewer")
     const sizes = w.findAll("img").map((i) => i.attributes("sizes"))
     expect(sizes).toEqual(["600px", "600px"])
@@ -102,11 +102,11 @@ describe("MasonryGrid", () => {
   })
 
   it("centers the capped grid with max-width on wide containers", async () => {
-    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(3816)
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(5000)
     const w = await mountGrid("viewer")
-    // 6 列 ×600 + 5 间隙 ×16 = 3680
+    // 8 列 ×600 + 7 间隙 ×16 = 4912
     const innerStyle = w.get(".lb-grid-cell").element.parentElement?.getAttribute("style") ?? ""
-    expect(innerStyle).toContain("max-width: 3680px")
+    expect(innerStyle).toContain("max-width: 4912px")
     expect(innerStyle).toContain("margin")
     expect(innerStyle).toContain("auto")
     vi.restoreAllMocks()
