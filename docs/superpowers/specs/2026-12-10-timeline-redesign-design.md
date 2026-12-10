@@ -151,7 +151,7 @@
 | 元素 | 默认 | 选中 | 禁用（count=0） |
 |---|---|---|---|
 | 年/月/日药丸 | `bg-surface-2 text-ink-2`，`hover:bg-surface-3` | `bg-primary text-white` + `translateY(-3px)` + 投影 | 浅色 `bg-surface-4`、深色 `dark:bg-surface-3` + `text-ink-muted`，`cursor-not-allowed`（与默认态拉开明度） |
-| 数量数字 | `text-ink-muted`，独立一行固定行高 | 白色 90% 透明 | 不渲染，留等高空位 |
+| 数量数字 | 位于圆角矩形**外下方**的无框文字（`.pill-count`，固定 16px 高占位），普通态 `text-ink-muted` | 选中态改 `text-primary font-medium`（已在蓝底之外，不用白字） | 不渲染数字，保留等高空位防行列错位；`aria-hidden` 避免与 aria-label 重复朗读 |
 | 月/日块外框 | `border-line` | 日块在月视图下 `border-primary/40` + `bg-primary/5` + `shadow-sm`（深色 `dark:bg-primary-soft/30`） | — |
 | 未知日期药丸 | 透明底 + `border border-line-strong`（描边分支与背景分支互斥，不堆叠 bg 工具类） | 同选中态 | 不渲染（count=0） |
 | 连线/箭头 | `text-line-strong`，仅相邻节点间存在 | — | — |

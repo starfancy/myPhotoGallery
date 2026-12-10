@@ -11,16 +11,19 @@ describe("MonthBlock", () => {
     const btns = w.findAll("button")
     expect(btns).toHaveLength(12)
     expect(w.find(".rounded-2xl.border").exists()).toBe(true)
-    // 3 月有照片：可点、显示 150
+    // 数量位与按钮一一对应（数量在圆角矩形外下方）
+    const counts = w.findAll(".pill-count")
+    expect(counts).toHaveLength(12)
+    // 3 月有照片：可点、数量位显示 150
     const mar = btns[2]
     expect(mar.attributes("disabled")).toBeUndefined()
-    expect(mar.text()).toContain("150")
-    // 1 月无照片：禁用、无数字
+    expect(counts[2].text()).toContain("150")
+    // 1 月无照片：禁用、数量位为空
     const jan = btns[0]
     expect(jan.attributes("disabled")).toBeDefined()
-    expect(jan.text()).not.toContain("0")
+    expect(counts[0].text()).toBe("")
     // 11 月有照片
-    expect(btns[10].text()).toContain("34")
+    expect(counts[10].text()).toContain("34")
   })
 
   it("选中月 aria-pressed=true", () => {

@@ -35,9 +35,10 @@ describe("YearStrip", () => {
     expect(w.findAll("button")).toHaveLength(5) // 3 个年份药丸 + 2 个边缘箭头
     expect(w.findAll(".year-connector")).toHaveLength(2)
     expect(w.find('[aria-label="按年选择"]').exists()).toBe(true)
-    // 未知日期是最后一个节点，它后面不得再跟连线
+    // 未知日期是最后一个节点，它的包裹单元后面不得再跟连线
     const unknownBtn = w.findAll("button").find((b) => b.text().includes("未知日期"))!
-    expect(unknownBtn.element.nextElementSibling).toBeNull()
+    const unknownWrap = unknownBtn.element.closest(".pill-wrap")
+    expect(unknownWrap?.nextElementSibling).toBeNull()
   })
 
   it("未知日期节点透传 outline 变体", () => {

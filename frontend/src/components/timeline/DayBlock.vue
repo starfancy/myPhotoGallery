@@ -10,7 +10,7 @@
     >
       <div class="flex items-center gap-2">
         <!-- 折叠态：固定一周 7 格，列宽均分，邻月格暗色禁用 -->
-        <div class="grid min-w-0 flex-1 grid-cols-7 gap-1.5">
+        <div class="grid min-w-0 flex-1 grid-cols-7 gap-1">
           <TimelinePill
             v-for="c in weekCells"
             :key="cellKey(c)"
@@ -50,7 +50,7 @@
       id="day-popover"
       class="day-popover absolute left-0 top-full z-20 mt-2 w-[20rem] max-w-[calc(100vw-2rem)] rounded-2xl border border-line bg-surface p-3 shadow-lg"
     >
-      <div class="grid grid-cols-7 gap-1.5">
+      <div class="grid grid-cols-7 gap-1">
         <TimelinePill
           v-for="c in monthCells"
           :key="cellKey(c)"

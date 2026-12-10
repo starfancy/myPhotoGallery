@@ -141,7 +141,8 @@ describe("DayBlock 折叠/展开", () => {
     expect(sep26).toBeDefined()
     expect(sep26!.attributes("aria-label")).toContain("星期")
     expect(sep26!.attributes("aria-pressed")).toBe("true")
-    expect(sep26!.text()).toContain("5")
+    // 数量在按钮外下方的 .pill-count，取整个包裹单元的文本
+    expect(sep26!.element.parentElement?.textContent).toContain("5")
   })
 
   it("折叠行（含 9/1 的周）：上月 8/26 邻月格禁用，同号 counts 不泄漏", () => {

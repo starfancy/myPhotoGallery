@@ -1,26 +1,30 @@
 <template>
-  <button
-    type="button"
-    @click="$emit('select')"
-    :disabled="count === 0"
-    :aria-pressed="selected"
-    :aria-label="ariaLabel"
-    class="timeline-pill flex shrink-0 flex-col items-center justify-center gap-0.5 rounded-xl border transition-all duration-150"
-    :class="[sizeClasses[size], stateClasses]"
-  >
-    <span :class="{ vtext: size === 'month' }" class="leading-tight">{{ label }}</span>
-    <span
-      v-if="sublabel"
-      class="pill-sublabel text-xs leading-tight"
-      :class="sublabelClasses"
-    >{{ sublabel }}</span>
+  <div class="pill-wrap flex shrink-0 flex-col items-center">
+    <button
+      type="button"
+      @click="$emit('select')"
+      :disabled="count === 0"
+      :aria-pressed="selected"
+      :aria-label="ariaLabel"
+      class="timeline-pill flex w-full flex-col items-center justify-center gap-0.5 rounded-xl border transition-all duration-150"
+      :class="[sizeClasses[size], stateClasses]"
+    >
+      <span :class="{ vtext: size === 'month' }" class="leading-tight">{{ label }}</span>
+      <span
+        v-if="sublabel"
+        class="pill-sublabel text-xs leading-tight"
+        :class="sublabelClasses"
+      >{{ sublabel }}</span>
+    </button>
+    <!-- 数量在圆角矩形外下方，不带边框；零照片时为空但保留固定高度，行列不错位 -->
     <span
       class="pill-count flex h-4 items-center text-xs leading-4"
-      :class="selected ? 'text-white/85' : 'text-ink-muted'"
+      :class="selected ? 'font-medium text-primary' : 'text-ink-muted'"
+      aria-hidden="true"
     >
       <template v-if="count > 0">{{ count }}</template>
     </span>
-  </button>
+  </div>
 </template>
 
 <script setup lang="ts">
@@ -46,8 +50,8 @@ defineEmits<{ (e: "select"): void }>()
 const sizeClasses: Record<string, string> = {
   wide: "min-h-12 rounded-2xl px-5 text-base",
   month: "min-h-11 min-w-12 px-2 text-sm",
-  // min-w-8（32px）：折叠行 7 列 + 展开按钮在 360px 窄屏可同行；触摸高度仍 44px
-  day: "min-h-11 min-w-8 px-1 text-sm",
+  // 日格紧凑化：40px 高、28px 宽、8px 小圆角（月/年仍保持 44px 触摸热区）
+  day: "min-h-10 min-w-7 rounded-lg px-0.5 text-sm",
 }
 
 const stateClasses = computed(() => {

@@ -3,21 +3,29 @@ import { describe, expect, it } from "vitest"
 import TimelinePill from "../components/timeline/TimelinePill.vue"
 
 describe("TimelinePill", () => {
-  it("有照片：渲染标签与数量，点击发 select", async () => {
+  it("有照片：标签在按钮内、数量在按钮外下方且无边框，点击发 select", async () => {
     const w = mount(TimelinePill, {
       props: { label: "2024", count: 900, selected: false, size: "wide",
                ariaLabel: "2024年，900 张" },
     })
     const btn = w.find("button")
     expect(btn.text()).toContain("2024")
-    expect(btn.text()).toContain("900")
+    // 数量已移出圆角矩形：按钮内不得出现数字
+    expect(btn.text()).not.toContain("900")
+    const count = w.find(".pill-count")
+    expect(count.exists()).toBe(true)
+    expect(count.text()).toContain("900")
+    // 数量位是按钮的兄弟节点，且对 AT 隐藏（数量已含在 aria-label 中，避免重复朗读）
+    expect(btn.element.parentElement?.contains(count.element)).toBe(true)
+    expect(btn.element.contains(count.element)).toBe(false)
+    expect(count.attributes("aria-hidden")).toBe("true")
     expect(btn.attributes("aria-pressed")).toBe("false")
     expect(btn.attributes("aria-label")).toBe("2024年，900 张")
     await btn.trigger("click")
     expect(w.emitted("select")).toHaveLength(1)
   })
 
-  it("选中态：aria-pressed 与强调色 class", () => {
+  it("选中态：aria-pressed 与强调色 class，数量用强调色而非白字", () => {
     const w = mount(TimelinePill, {
       props: { label: "3月", count: 10, selected: true, size: "month",
                ariaLabel: "3月，10 张" },
@@ -25,9 +33,10 @@ describe("TimelinePill", () => {
     const btn = w.find("button")
     expect(btn.attributes("aria-pressed")).toBe("true")
     expect(btn.classes().join(" ")).toContain("bg-primary")
+    expect(w.find(".pill-count").classes().join(" ")).toContain("text-primary")
   })
 
-  it("零照片：disabled、无数字、点击无事件、数量位仍占位", async () => {
+  it("零照片：disabled、数量位为空但仍占位、点击无事件", async () => {
     const w = mount(TimelinePill, {
       props: { label: "1月", count: 0, selected: false, size: "month",
                ariaLabel: "1月，无照片" },
@@ -37,8 +46,10 @@ describe("TimelinePill", () => {
     expect(btn.text()).not.toContain("0")
     await btn.trigger("click")
     expect(w.emitted("select")).toBeUndefined()
-    // 固定 16px 数量位始终渲染
-    expect(w.find(".pill-count").exists()).toBe(true)
+    // 固定 16px 数量位始终渲染（空内容），保证行列对齐
+    const count = w.find(".pill-count")
+    expect(count.exists()).toBe(true)
+    expect(count.text()).toBe("")
   })
 
   it("零照片禁用态与默认态拉开明度反差（浅 bg-surface-4 / 深 bg-surface-3）", () => {
@@ -74,7 +85,7 @@ describe("TimelinePill", () => {
     expect(mon.find(".pill-sublabel").classes().join(" ")).toContain("text-ink-muted")
   })
 
-  it("月药丸标签竖排；尺寸映射正确", () => {
+  it("月药丸标签竖排；日药丸紧凑：小圆角 rounded-lg、min-w-7、min-h-10", () => {
     const m = mount(TimelinePill, {
       props: { label: "十一月", count: 4, selected: false, size: "month",
                ariaLabel: "11月，4 张" },
@@ -85,5 +96,11 @@ describe("TimelinePill", () => {
                ariaLabel: "12日，8 张" },
     })
     expect(d.find(".vtext").exists()).toBe(false)
+    const cls = d.find("button").classes().join(" ")
+    expect(cls).toContain("rounded-lg")
+    expect(cls).toContain("min-w-7")
+    expect(cls).toContain("min-h-10")
+    // 月/年药丸保持 44px 触摸高度与较大圆角
+    expect(m.find("button").classes().join(" ")).toContain("min-h-11")
   })
 })
