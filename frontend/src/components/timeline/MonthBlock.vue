@@ -8,7 +8,7 @@
         :count="counts[m] ?? 0"
         :selected="m === selectedMonth"
         size="month"
-        :aria-label="monthAria(m)"
+        :ariaLabel="monthAria(m)"
         @select="emit('select', m)"
       />
     </div>

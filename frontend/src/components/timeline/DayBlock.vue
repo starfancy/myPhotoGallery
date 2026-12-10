@@ -16,7 +16,7 @@
           :count="counts[d.day] ?? 0"
           :selected="d.day === selectedDay"
           size="day"
-          :aria-label="dayAria(d)"
+          :ariaLabel="dayAria(d)"
           @select="emit('select', d.day)"
         />
       </div>

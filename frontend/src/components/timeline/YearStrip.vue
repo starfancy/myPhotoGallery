@@ -8,7 +8,7 @@
           :selected="it.key === selectedKey"
           :variant="it.variant"
           size="wide"
-          :aria-label="it.ariaLabel"
+          :ariaLabel="it.ariaLabel"
           @select="emit('select', it.key)"
         />
         <span class="year-connector mx-1 flex items-center text-line-strong" aria-hidden="true">
