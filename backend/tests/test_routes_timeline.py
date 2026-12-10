@@ -241,3 +241,44 @@ def test_images_pagination_and_scoping(app_client):
     body = c.get("/api/timeline/images", params={"date": "2024-03-12"}).json()
     assert body["total"] == 3
     assert {it["gallery_name"] for it in body["items"]} == {"G1"}
+
+
+def test_images_month_mode_boundary_and_order(app_client):
+    from myphoto.services.timeline import month_bounds
+    c, app = app_client
+    start, next_month = month_bounds("2024-03")
+    c.portal.call(_seed, app, [(
+        "G",
+        [(start, start), (start + 5, start + 5), (next_month, next_month)],
+    )])
+    r = c.get("/api/timeline/images", params={"month": "2024-03"})
+    assert r.status_code == 200
+    assert r.headers["cache-control"] == "no-store"
+    body = r.json()
+    assert body["total"] == 2
+    assert body["page"] == 1 and body["page_size"] == 200
+    assert [it["taken_at"] for it in body["items"]] == [start, start + 5]
+    # 半开区间：下月初零点归 4 月
+    apr = c.get("/api/timeline/images", params={"month": "2024-04"}).json()
+    assert apr["total"] == 1
+    assert apr["items"][0]["taken_at"] == next_month
+
+
+def test_images_month_validation_and_mutex(app_client):
+    c, _ = app_client
+    # month 与 date 互斥
+    assert c.get("/api/timeline/images",
+                 params={"month": "2024-03", "date": "2024-03-12"}).status_code == 400
+    # 三参同传
+    assert c.get("/api/timeline/images", params={
+        "month": "2024-03", "date": "2024-03-12", "unknown": 1}).status_code == 400
+    # 非法格式
+    assert c.get("/api/timeline/images",
+                 params={"month": "2024-3"}).status_code == 400
+    assert c.get("/api/timeline/images",
+                 params={"month": "2024-13"}).status_code == 400
+    assert c.get("/api/timeline/images",
+                 params={"month": "abc"}).status_code == 400
+    # 原 date+unknown 互斥仍然 400（回归）
+    assert c.get("/api/timeline/images",
+                 params={"date": "2024-03-12", "unknown": 1}).status_code == 400

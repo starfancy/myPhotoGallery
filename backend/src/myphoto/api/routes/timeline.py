@@ -9,6 +9,7 @@ from myphoto.services.timeline import (
     accessible_gallery_ids,
     list_timeline_images,
     parse_day,
+    parse_month,
 )
 from myphoto.core.errors import AppError
 from myphoto.core.models import User
@@ -37,19 +38,28 @@ async def timeline_images(
     request: Request,
     response: Response,
     date: str | None = None,
+    month: str | None = None,
     unknown: int | None = None,
     page: int = Query(1, ge=1),
     user: User = Depends(access_scope_guard),
 ):
     _no_store(response)
     is_unknown = unknown == 1
-    if (date is None and not is_unknown) or (date is not None and is_unknown):
-        raise AppError("bad_request", 400, "exactly one of date or unknown=1 is required")
+    # date / month / unknown=1 恰好三选一
+    if sum([date is not None, month is not None, is_unknown]) != 1:
+        raise AppError(
+            "bad_request", 400,
+            "exactly one of date, month or unknown=1 is required")
     if date is not None:
         try:
             parse_day(date)
         except ValueError:
             raise AppError("bad_request", 400, "date must be YYYY-MM-DD")
+    if month is not None:
+        try:
+            parse_month(month)
+        except ValueError:
+            raise AppError("bad_request", 400, "month must be YYYY-MM")
 
     sm = request.app.state.sessionmaker
     async with sm() as s:
@@ -57,5 +67,6 @@ async def timeline_images(
         if gallery_ids is not None and len(gallery_ids) == 0:
             return {"items": [], "total": 0, "page": page, "page_size": PAGE_SIZE}
         return await list_timeline_images(
-            s, gallery_ids, date=date, unknown=is_unknown, page=page,
+            s, gallery_ids, date=date, month=month,
+            unknown=is_unknown, page=page,
         )
