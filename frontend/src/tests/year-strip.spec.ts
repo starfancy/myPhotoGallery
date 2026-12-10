@@ -58,36 +58,48 @@ describe("YearStrip", () => {
     expect(w.emitted("select")?.[0]).toEqual([2024])
   })
 
-  it("不可滚动时边缘箭头隐藏；滚动到中段两箭头均显示", async () => {
+  it("不可滚动时边缘箭头视觉隐藏但保留布局槽位；滚动到中段两箭头均显示", async () => {
     const w = mount(YearStrip, {
       props: { items: ITEMS, selectedKey: null, ariaLabel: "按年选择" },
     })
     const left = w.find('[aria-label="向左滚动年份"]')
     const right = w.find('[aria-label="向右滚动年份"]')
-    // jsdom 初始几何全 0：不可滚动，两箭头隐藏
-    expect((left.element as HTMLElement).style.display).toBe("none")
-    expect((right.element as HTMLElement).style.display).toBe("none")
+    // 恒留 32px 槽位：display 永不塌缩，只靠 opacity/pointer-events 视觉隐藏，
+    // 避免按钮消失后药丸回流到按钮区造成误触
+    expect((left.element as HTMLElement).style.display).toBe("")
+    expect((right.element as HTMLElement).style.display).toBe("")
+    expect(left.classes().join(" ")).toContain("opacity-0")
+    expect(right.classes().join(" ")).toContain("opacity-0")
 
     const el = mockScrollGeometry(w, 1000, 400)
     Object.defineProperty(el, "scrollLeft", { configurable: true, writable: true, value: 0 })
     el.dispatchEvent(new Event("scroll"))
     await flushPromises()
-    expect((left.element as HTMLElement).style.display).toBe("none")
-    expect((right.element as HTMLElement).style.display).not.toBe("none")
+    expect(left.classes().join(" ")).toContain("opacity-0")
+    expect(right.classes().join(" ")).not.toContain("opacity-0")
 
     Object.defineProperty(el, "scrollLeft", { configurable: true, writable: true, value: 300 })
     el.dispatchEvent(new Event("scroll"))
     await flushPromises()
-    expect((left.element as HTMLElement).style.display).not.toBe("none")
-    expect((right.element as HTMLElement).style.display).not.toBe("none")
+    expect(left.classes().join(" ")).not.toContain("opacity-0")
+    expect(right.classes().join(" ")).not.toContain("opacity-0")
 
     Object.defineProperty(el, "scrollLeft", {
       configurable: true, writable: true, value: 1000 - 400,
     })
     el.dispatchEvent(new Event("scroll"))
     await flushPromises()
-    expect((left.element as HTMLElement).style.display).not.toBe("none")
-    expect((right.element as HTMLElement).style.display).toBe("none")
+    expect(left.classes().join(" ")).not.toContain("opacity-0")
+    expect(right.classes().join(" ")).toContain("opacity-0")
+  })
+
+  it("视觉隐藏的按钮同时禁用指针事件且移出 Tab 序列", () => {
+    const w = mount(YearStrip, {
+      props: { items: ITEMS, selectedKey: null, ariaLabel: "按年选择" },
+    })
+    const left = w.find('[aria-label="向左滚动年份"]')
+    expect(left.attributes("tabindex")).toBe("-1")
+    expect(left.classes().join(" ")).toContain("pointer-events-none")
   })
 
   it("边缘按钮在滚动容器之外的 flex 行中，与滚动视口物理隔离不重叠", () => {

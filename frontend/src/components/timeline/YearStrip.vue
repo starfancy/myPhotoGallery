@@ -3,9 +3,11 @@
        与滚动视口物理隔离，任何滚动位置都不会压住年份药丸 -->
   <div class="flex items-center gap-1">
     <button
-      v-show="canScrollLeft"
       type="button"
       class="year-nav h-8 w-8 shrink-0"
+      :class="canScrollLeft ? '' : 'pointer-events-none opacity-0'"
+      :tabindex="canScrollLeft ? 0 : -1"
+      :aria-hidden="canScrollLeft ? undefined : true"
       aria-label="向左滚动年份"
       @click="scrollByPage(-1)"
     >
@@ -52,9 +54,11 @@
     </div>
 
     <button
-      v-show="canScrollRight"
       type="button"
       class="year-nav h-8 w-8 shrink-0"
+      :class="canScrollRight ? '' : 'pointer-events-none opacity-0'"
+      :tabindex="canScrollRight ? 0 : -1"
+      :aria-hidden="canScrollRight ? undefined : true"
       aria-label="向右滚动年份"
       @click="scrollByPage(1)"
     >
