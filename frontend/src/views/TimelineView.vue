@@ -238,7 +238,8 @@ const selectedMonth = computed<number | null>(() => {
   return null
 })
 const selectedDay = computed<number | null>(() => {
-  const d = /^(\d{4})-\d{2}-\d{2}$/.exec(dateQ.value)
+  // 三个捕获组缺一不可：曾因只留年组导致 d[3] 恒 undefined → NaN，日选中态与文案全失效
+  const d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateQ.value)
   return d ? Number(d[3]) : null
 })
 

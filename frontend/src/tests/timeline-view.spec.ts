@@ -194,6 +194,18 @@ describe("TimelineView 三级选择器与 URL 状态", () => {
     expect(second.w.findComponent(DayBlock).exists()).toBe(true)
   })
 
+  it("date query 反推日选中态：无 NaN，日药丸 aria-pressed 与上下文文案正确", async () => {
+    const { w } = await mountView({ date: "2024-03-12" })
+    await flushPromises()
+    // 回归：selectedDay 正则缺捕获组导致 d[3]=undefined→NaN，日选中态失效、文案出现 NaN日
+    expect(w.text()).not.toContain("NaN")
+    expect(w.text()).toContain("2024年3月12日")
+    const pressed = w.findComponent(DayBlock).findAll("button").filter(
+      (b) => b.attributes("aria-pressed") === "true")
+    expect(pressed).toHaveLength(1)
+    expect(pressed[0].text()).toContain("12")
+  })
+
   it("零照片 month query：空状态文案且不改 URL", async () => {
     const { w, router } = await mountView({ month: "2024-02" })
     await flushPromises()
