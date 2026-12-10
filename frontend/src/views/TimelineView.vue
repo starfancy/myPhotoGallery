@@ -19,20 +19,27 @@
         <template v-else>
           <section class="mb-3">
             <h2 class="mb-1 text-xs font-medium text-ink-2">按年</h2>
-            <!-- 用驼峰 prop 名：vue-tsc 把 aria-* 视为原生透传属性，无法满足必填 ariaLabel -->
-            <TimelineStrip :items="yearItems" :selected-key="yearSelectedKey"
-                           ariaLabel="按年选择" @select="onSelectYear" />
+            <YearStrip :items="yearItems" :selected-key="yearSelectedKey"
+                       ariaLabel="按年选择" @select="onSelectYear" />
           </section>
-          <section v-if="showMonths && monthItems.length" class="mb-3">
+
+          <section v-if="selectedYear !== null" class="mb-3">
             <h2 class="mb-1 text-xs font-medium text-ink-2">按月</h2>
-            <TimelineStrip :items="monthItems" :selected-key="selectedMonth"
-                           ariaLabel="按月选择" @select="onSelectMonth" />
+            <MonthBlock :counts="monthCounts" :selected-month="selectedMonth"
+                        ariaLabel="按月选择" @select="onSelectMonth" />
           </section>
-          <section v-if="showDays && dayItems.length" class="mb-4">
+
+          <section v-if="selectedYear !== null && selectedMonth !== null" class="mb-4">
             <h2 class="mb-1 text-xs font-medium text-ink-2">按日</h2>
-            <TimelineStrip :items="dayItems" :selected-key="selectedDay"
-                           ariaLabel="按日选择" @select="onSelectDay" />
+            <DayBlock :year="selectedYear" :month="selectedMonth" :counts="dayCounts"
+                      :selected-day="selectedDay" :frame-active="context === 'month'"
+                      ariaLabel="按日选择" @select="onSelectDay" />
           </section>
+
+          <div v-if="contextSummary" class="mb-2 text-sm text-ink-2">{{ contextSummary }}</div>
+          <div v-else-if="context === 'year'" class="mb-2 text-sm text-ink-2" role="status">
+            请选择月份查看照片
+          </div>
 
           <div class="mb-2 flex flex-wrap items-center gap-2 text-sm">
             <span v-if="loading" class="text-xs text-ink-muted">加载中…</span>
@@ -87,11 +94,10 @@
             </div>
           </div>
 
-          <!-- 首次加载（无旧数据）才显示占位；换日时保留旧网格，避免 v-if 卸载导致
-               文档高度悬崖式骤降、浏览器把 scrollY 钳制到 0 造成页面抖动。 -->
+          <!-- 换日/换月保留旧网格，避免文档高度悬崖式骤降把 scrollY 钳到 0 -->
           <div v-if="loading && !images.length" class="text-sm text-ink-2" role="status">加载中...</div>
           <div v-else-if="!images.length" class="mt-8 text-center text-ink-2" role="status">
-            该日期没有照片
+            {{ emptyText }}
           </div>
           <component :is="gridComponent" v-if="images.length" :items="images"
                      :selection-mode="selectionMode"
@@ -108,7 +114,7 @@
       </template>
     </main>
 
-    <!-- 选择模式底部浮动工具条：下载所有角色可用，批量删除仅 admin -->
+    <!-- 选择模式底部浮动工具条 -->
     <div v-if="selectionMode"
          class="fixed inset-x-0 bottom-0 z-50 flex flex-wrap items-center justify-between gap-3 border-t border-line bg-surface/95 px-4 py-3 backdrop-blur">
       <span class="text-sm text-ink">已选 {{ selectedIds.size }} 项</span>
@@ -129,7 +135,6 @@
                 @click="exitSelectionMode">取消</button>
       </div>
     </div>
-    <!-- 灯箱 items 刻意只覆盖当前页：时间线按日分页，跨页集合不在本视图契约内 -->
     <ImageLightbox
       v-if="lightboxId !== null && images.some((it) => it.id === lightboxId)"
       :items="images"
@@ -147,14 +152,16 @@
 import { computed, onMounted, ref, watch } from "vue"
 import { useRoute, useRouter } from "vue-router"
 import AppHeader from "../components/AppHeader.vue"
-import TimelineStrip, { type StripItem } from "../components/timeline/TimelineStrip.vue"
+import YearStrip, { type YearItem } from "../components/timeline/YearStrip.vue"
+import MonthBlock from "../components/timeline/MonthBlock.vue"
+import DayBlock from "../components/timeline/DayBlock.vue"
 import JustifiedGrid from "../components/JustifiedGrid.vue"
 import MasonryGrid from "../components/MasonryGrid.vue"
 import GridLayoutSwitch, { type GridLayout } from "../components/GridLayoutSwitch.vue"
 import PaginationBar from "../components/PaginationBar.vue"
 import ImageLightbox from "../components/ImageLightbox.vue"
 import { apiPost, apiDelete, HttpError, errorMessage } from "../api"
-import { useTimelineStore, PAGE_SIZE, type DayKey, type TimelineImage } from "../stores/timeline"
+import { useTimelineStore, PAGE_SIZE, type TimelineKey, type TimelineImage } from "../stores/timeline"
 import { useAuthStore } from "../stores/auth"
 import { useToastStore } from "../stores/toast"
 import { galleryRoute, locationText } from "../utils/crossGallery"
@@ -172,7 +179,6 @@ const images = ref<TimelineImage[]>([])
 const total = ref(0)
 const page = ref(1)
 
-// ---- 选择模式（跨页累积；硬上限与下载 API 的 Pydantic 上限同为 200）----
 const SELECT_HARD_LIMIT = 200
 const selectionMode = ref(false)
 const selectedIds = ref(new Set<number>())
@@ -182,12 +188,7 @@ const batchDeleting = ref(false)
 const isAllSelected = computed(() =>
   images.value.length > 0 && images.value.every((it) => selectedIds.value.has(it.id)))
 
-const selectedYear = ref<number | null>(null)
-const selectedMonth = ref<number | null>(null)
-const showMonths = ref(false)
-const showDays = ref(false)
-
-// ---- 偏好（timeline. 前缀，独立持久化）----
+// ---- 偏好（timeline. 前缀持久化，沿用旧约定）----
 function prefBool(key: string): boolean {
   return localStorage.getItem(key) === "1"
 }
@@ -195,7 +196,6 @@ const LAYOUT_KEY = "timeline.grid.layout"
 const gridLayout = ref<GridLayout>(
   localStorage.getItem(LAYOUT_KEY) === "masonry" ? "masonry" : "justified")
 watch(gridLayout, (v) => localStorage.setItem(LAYOUT_KEY, v))
-// 与 BrowseView/PersonClusterView 同一约定：仅当存 "1" 时默认开。
 const showFilenames = ref(prefBool("timeline.grid.showFilenames"))
 watch(showFilenames, (v) => localStorage.setItem("timeline.grid.showFilenames", v ? "1" : "0"))
 const showScene = ref(prefBool("timeline.grid.showScene"))
@@ -205,48 +205,90 @@ watch(showLocation, (v) => localStorage.setItem("timeline.grid.showLocation", v 
 
 const gridComponent = computed(() => (gridLayout.value === "masonry" ? MasonryGrid : JustifiedGrid))
 
-// ---- URL 派生 ----
+// ---- URL 派生：四类互斥 query，优先级 date > month > year > unknown ----
 const dateQ = computed(() => String(route.query.date ?? ""))
+const monthQ = computed(() => String(route.query.month ?? ""))
+const yearQ = computed(() => String(route.query.year ?? ""))
 const unknownQ = computed(() => route.query.unknown === "1")
+
+type Context = "date" | "month" | "year" | "unknown" | "none"
+const context = computed<Context>(() => {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(dateQ.value)) return "date"
+  if (/^\d{4}-\d{2}$/.test(monthQ.value)) return "month"
+  if (/^\d{4}$/.test(yearQ.value)) return "year"
+  if (unknownQ.value) return "unknown"
+  return "none"
+})
+
+const selectedYear = computed<number | null>(() => {
+  const d = /^(\d{4})-\d{2}-\d{2}$/.exec(dateQ.value)
+  if (d) return Number(d[1])
+  const m = /^(\d{4})-\d{2}$/.exec(monthQ.value)
+  if (m) return Number(m[1])
+  const y = /^(\d{4})$/.exec(yearQ.value)
+  if (y) return Number(y[1])
+  return null
+})
+const selectedMonth = computed<number | null>(() => {
+  const d = /^(\d{4})-(\d{2})-\d{2}$/.exec(dateQ.value)
+  if (d) return Number(d[2])
+  const m = /^(\d{4})-(\d{2})$/.exec(monthQ.value)
+  if (m) return Number(m[2])
+  return null
+})
+const selectedDay = computed<number | null>(() => {
+  const d = /^(\d{4})-\d{2}-\d{2}$/.exec(dateQ.value)
+  return d ? Number(d[3]) : null
+})
+
 const tree = computed(() => store.tree)
 const hasAnyContent = computed(() =>
   (tree.value?.years.length ?? 0) > 0 || (tree.value?.unknown_count ?? 0) > 0)
 
-const yearItems = computed<StripItem[]>(() => {
+const yearItems = computed<YearItem[]>(() => {
   const t = tree.value
   if (!t) return []
-  // 显式 StripItem[]：局部变量不会被 computed<StripItem[]> 泛型收窄类型，
-  // 否则 key 被推断成 number，下方 push "unknown" 字符串键会报 TS2322。
-  const years: StripItem[] =
-    t.years.map((y) => ({ key: y.year, label: String(y.year), count: y.count }))
+  const items: YearItem[] = t.years.map((y) => ({
+    key: y.year,
+    label: String(y.year),
+    count: y.count,
+    ariaLabel: `${y.year}年，${y.count} 张`,
+  }))
   if (t.unknown_count > 0) {
-    years.push({ key: "unknown", label: "未知日期", count: t.unknown_count })
+    items.push({
+      key: "unknown",
+      label: "未知日期",
+      count: t.unknown_count,
+      variant: "outline",
+      ariaLabel: `未知日期，${t.unknown_count} 张`,
+    })
   }
-  return years
+  return items
 })
 const yearSelectedKey = computed<string | number | null>(() =>
-  unknownQ.value ? "unknown" : selectedYear.value)
+  context.value === "unknown" ? "unknown" : selectedYear.value)
+
 const yearNode = computed(() =>
   tree.value?.years.find((y) => y.year === selectedYear.value) ?? null)
-const monthItems = computed<StripItem[]>(() =>
-  yearNode.value?.months.map((m) => ({
-    key: m.month, label: `${m.month}月`, count: m.count,
-  })) ?? [])
+const monthCounts = computed<Record<number, number>>(() => {
+  const out: Record<number, number> = {}
+  for (const m of yearNode.value?.months ?? []) out[m.month] = m.count
+  return out
+})
 const monthNode = computed(() =>
   yearNode.value?.months.find((m) => m.month === selectedMonth.value) ?? null)
-const dayItems = computed<StripItem[]>(() =>
-  monthNode.value?.days.map((d) => ({ key: d.day, label: String(d.day), count: d.count })) ?? [])
-const selectedDay = computed<number | null>(() => {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateQ.value)
-  return m ? Number(m[3]) : null
+const dayCounts = computed<Record<number, number>>(() => {
+  const out: Record<number, number> = {}
+  for (const d of monthNode.value?.days ?? []) out[d.day] = d.count
+  return out
 })
+
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
 
 function pad(n: number): string {
   return String(n).padStart(2, "0")
 }
 
-/** 树中最近一天：最后一年的最后一月的最后一日。 */
 function latestDay(t: NonNullable<typeof tree.value>): string | null {
   const y = t.years[t.years.length - 1]
   if (!y) return null
@@ -259,10 +301,9 @@ async function init(force = false) {
   loadError.value = ""
   try {
     if (force || !store.tree) await store.fetchTree()
-    // 重试时 query 不变，数据 watcher 不会再触发；若当日图片页曾加载失败，
-    // 需在此显式重拉，否则用户一直停在错误面板。无选中日时 dayKey() 为 null，行为不变。
-    if (dayKey()) await loadImages()
-    if (!route.query.date && !route.query.unknown) {
+    if (timelineKey()) await loadImages()
+    // 仅挂载/重试时对无上下文落点自动定位；挂载后点年写 ?year= 不触发此分支
+    if (context.value === "none") {
       const latest = store.tree ? latestDay(store.tree) : null
       if (latest) await router.replace({ query: { date: latest } })
       else if (store.tree?.unknown_count) await router.replace({ query: { unknown: "1" } })
@@ -272,68 +313,38 @@ async function init(force = false) {
   }
 }
 
-// ---- 条带交互 ----
+// ---- 选择器交互 ----
 function onSelectYear(key: string | number) {
   if (key === "unknown") {
     void router.push({ query: { unknown: "1" } })
     return
   }
-  const y = Number(key)
-  if (selectedYear.value === y && !unknownQ.value) {
-    showMonths.value = !showMonths.value
-    showDays.value = false
-    return
-  }
-  selectedYear.value = y
-  selectedMonth.value = null
-  showMonths.value = true
-  showDays.value = false
+  void router.push({ query: { year: String(key) } })
 }
 
-function onSelectMonth(key: string | number) {
-  const m = Number(key)
-  if (selectedMonth.value === m) {
-    showDays.value = !showDays.value
-    return
-  }
-  selectedMonth.value = m
-  showDays.value = true
+function onSelectMonth(m: number) {
+  const y = selectedYear.value
+  if (y === null) return
+  void router.push({ query: { month: `${y}-${pad(m)}` } })
 }
 
-function onSelectDay(key: string | number) {
+function onSelectDay(d: number) {
   const y = selectedYear.value
   const m = selectedMonth.value
   if (y === null || m === null) return
-  void router.push({ query: { date: `${y}-${pad(m)}-${pad(Number(key))}` } })
+  void router.push({ query: { date: `${y}-${pad(m)}-${pad(d)}` } })
 }
 
-// URL 日期/未知态 -> 条带选中态
-watch([dateQ, unknownQ, tree], () => {
-  if (unknownQ.value) {
-    selectedYear.value = null
-    selectedMonth.value = null
-    showMonths.value = false
-    showDays.value = false
-    return
-  }
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateQ.value)
-  if (m) {
-    selectedYear.value = Number(m[1])
-    selectedMonth.value = Number(m[2])
-    showMonths.value = true
-    showDays.value = true
-  }
-}, { immediate: true })
-
 // ---- 网格数据 ----
-function dayKey(): DayKey | null {
-  if (unknownQ.value) return "unknown"
-  if (dateQ.value) return `date:${dateQ.value}`
+function timelineKey(): TimelineKey | null {
+  if (context.value === "unknown") return "unknown"
+  if (context.value === "date") return `date:${dateQ.value}`
+  if (context.value === "month") return `month:${monthQ.value}`
   return null
 }
 
 async function loadImages() {
-  const key = dayKey()
+  const key = timelineKey()
   if (!key) {
     images.value = []
     total.value = 0
@@ -341,9 +352,8 @@ async function loadImages() {
   }
   loading.value = true
   try {
-    const r = await store.loadDay(key, page.value)
+    const r = await store.loadImages(key, page.value)
     if (r.items.length === 0 && page.value > 1) {
-      // 末页图片被删光：回退上一页
       page.value -= 1
       await loadImages()
       return
@@ -357,16 +367,34 @@ async function loadImages() {
   }
 }
 
-// 深链挂载（?date= / ?unknown=1）时 setup 后没有任何 computed 再变化，
-// 非 immediate 的 watcher 不会触发首页加载；故此处必须 immediate。
-watch([dateQ, unknownQ], () => {
-  // 切换日期/未知态即换上下文：选择集只允许同一天内跨页累积，跨天必须退出选择模式。
-  // immediate 挂载首跳时默认为空，exitSelectionMode 为空操作无副作用。
-  exitSelectionMode()
-  page.value = 1
-  void loadImages()
-}, { immediate: true })
+// query 即上下文：任一变化都退出选择模式、回第一页、重拉（year/none 不发请求）
+watch(
+  [dateQ, monthQ, yearQ, unknownQ],
+  () => {
+    exitSelectionMode()
+    page.value = 1
+    void loadImages()
+  },
+  { immediate: true },
+)
 watch(page, () => void loadImages())
+
+const emptyText = computed(() => {
+  if (context.value === "month") return "该月份没有照片"
+  if (context.value === "unknown") return "没有未知日期的照片"
+  return "该日期没有照片"
+})
+
+const contextSummary = computed<string | null>(() => {
+  if (context.value === "date") {
+    return `${selectedYear.value}年${selectedMonth.value}月${selectedDay.value}日 · 共 ${total.value} 张`
+  }
+  if (context.value === "month") {
+    return `${selectedYear.value}年${selectedMonth.value}月 · 共 ${total.value} 张`
+  }
+  if (context.value === "unknown") return `未知日期 · 共 ${total.value} 张`
+  return null
+})
 
 async function changePage(p: number) {
   if (p === page.value || p < 1 || p > totalPages.value) return
@@ -398,7 +426,6 @@ function onToggleSelect(id: number) {
 function selectAll() {
   const s = new Set(selectedIds.value)
   if (isAllSelected.value) {
-    // 只摘除当前页的勾选，其他页累积的选择保留
     for (const it of images.value) s.delete(it.id)
   } else {
     const room = Math.max(0, SELECT_HARD_LIMIT - s.size)
@@ -434,7 +461,6 @@ async function onBatchDownload() {
     const r = await apiPost<{ ticket: string; filename: string; count: number }>(
       "/api/download-batch", { image_ids: ids })
     triggerAnchorDownload(`/api/download-batch/${r.ticket}`, r.filename)
-    // 浏览器原生下载已接管；无法感知完成，给 1s 防连点窗口
     await new Promise((res) => setTimeout(res, 1000))
   } catch (err) {
     window.alert(`下载失败：${errorMessage(err, "请稍后重试")}`)
@@ -454,7 +480,7 @@ async function onBatchDelete() {
       failed: { id: number; error: string }[]
     }>("/api/images/batch-delete", { image_ids: ids })
     if (r.deleted.length > 0) {
-      const key = dayKey()
+      const key = timelineKey()
       if (key) store.invalidate(key)
       exitSelectionMode()
       await loadImages()
@@ -467,7 +493,7 @@ async function onBatchDelete() {
   }
 }
 
-// ---- 灯箱（image query 为唯一状态源；items 仅当前页）----
+// ---- 灯箱 ----
 const lightboxId = computed<number | null>(() => {
   const n = Number(route.query.image)
   return route.query.image !== undefined && Number.isInteger(n) && n > 0 ? n : null
@@ -483,12 +509,11 @@ function onLightboxClose() {
 function onLightboxChange(id: number) {
   void router.replace({ query: { ...route.query, image: String(id) } })
 }
-/** 跨图库跳回该图片所在的普通浏览页文件夹。 */
 function onViewInFolder(row: ImageRow) {
   void router.push(galleryRoute(row))
 }
 async function onImageDeleted(id: number) {
-  const key = dayKey()
+  const key = timelineKey()
   if (key) store.invalidate(key)
   await loadImages()
   onLightboxClose()
@@ -506,7 +531,7 @@ async function onGridMenuAction(id: number, action: "delete") {
     window.alert(`删除失败：${m}`)
     return
   }
-  const key = dayKey()
+  const key = timelineKey()
   if (key) store.invalidate(key)
   await loadImages()
 }

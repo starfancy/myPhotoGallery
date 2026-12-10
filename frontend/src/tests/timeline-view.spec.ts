@@ -4,7 +4,9 @@ import { flushPromises, mount } from "@vue/test-utils"
 import { createMemoryHistory, createRouter } from "vue-router"
 import { createPinia, setActivePinia } from "pinia"
 import TimelineView from "../views/TimelineView.vue"
-import TimelineStrip from "../components/timeline/TimelineStrip.vue"
+import YearStrip from "../components/timeline/YearStrip.vue"
+import MonthBlock from "../components/timeline/MonthBlock.vue"
+import DayBlock from "../components/timeline/DayBlock.vue"
 import PaginationBar from "../components/PaginationBar.vue"
 import { useAuthStore } from "../stores/auth"
 
@@ -42,7 +44,6 @@ function json(body: unknown, status = 200) {
   })
 }
 
-// PhotoSwipe 依赖真实 DOM 布局，jsdom 不可用；与 person-cluster-view.spec.ts 同模式打桩
 const LightboxStub = defineComponent({
   name: "ImageLightbox",
   props: ["items", "startId", "locationResolver"],
@@ -63,6 +64,10 @@ async function mountView(startQuery: Record<string, string> = {}) {
     if (u.includes("/api/timeline/tree")) return json(TREE)
     if (u.includes("unknown=1")) {
       return json({ items: [dayImage(99, "2024-03-12", { taken_at: null })],
+                    total: 1, page: 1, page_size: 200 })
+    }
+    if (u.includes("month=2024-03")) {
+      return json({ items: [dayImage(40, "2024-03-12")],
                     total: 1, page: 1, page_size: 200 })
     }
     if (u.includes("date=2024-03-12")) {
@@ -99,7 +104,7 @@ async function mountView(startQuery: Record<string, string> = {}) {
   return { w, router, fetchFn }
 }
 
-describe("TimelineView 下钻与 URL 状态", () => {
+describe("TimelineView 三级选择器与 URL 状态", () => {
   beforeEach(() => {
     vi.unstubAllGlobals()
     vi.stubGlobal("ResizeObserver", class {
@@ -108,63 +113,119 @@ describe("TimelineView 下钻与 URL 状态", () => {
     localStorage.clear()
   })
 
-  it("无 query 时默认选中最近一天并写入 URL，渲染三级条带与计数", async () => {
+  it("无 query 默认最近一天：三级块齐全并写 date URL", async () => {
     const { w, router } = await mountView()
     expect(router.currentRoute.value.query.date).toBe("2024-04-01")
-    const strips = w.findAllComponents(TimelineStrip)
-    expect(strips).toHaveLength(3)
-    const yearText = strips[0].text()
-    expect(yearText).toContain("2024")
-    expect(yearText).toContain("4")
-    expect(yearText).toContain("未知日期")
-    expect(yearText).toContain("2")
-    // 当日网格：文件名层默认关，断言走常驻 img[alt] 而非叠加文本
-    expect(w.findAll(".lb-cell-filename").length).toBe(0)
+    expect(w.findComponent(YearStrip).exists()).toBe(true)
+    expect(w.findComponent(MonthBlock).exists()).toBe(true)
+    expect(w.findComponent(DayBlock).exists()).toBe(true)
     expect(w.findAll("img").some((im) => im.attributes("alt") === "p30.jpg")).toBe(true)
   })
 
-  it("点年展开月、点月展开日、点日切换日期并重拉", async () => {
-    const { w, router } = await mountView()
-    const strips = w.findAllComponents(TimelineStrip)
-    const year2023 = strips[0].findAll("button").find((b) => b.text().includes("2023"))!
+  it("点年进入年视图：写 year query、不请求图片、月块显日块隐", async () => {
+    const { w, router, fetchFn } = await mountView()
+    const callsBefore = fetchFn.mock.calls.filter((c) =>
+      String(c[0]).includes("/api/timeline/images")).length
+    const year2023 = w.findComponent(YearStrip).findAll("button")
+      .find((b) => b.text().includes("2023"))!
     await year2023.trigger("click")
     await flushPromises()
-    // 月条带出现 5月
-    expect(w.findAllComponents(TimelineStrip)[1].text()).toContain("5月")
-    await w.findAllComponents(TimelineStrip)[1].findAll("button")[0].trigger("click")
-    await flushPromises()
-    expect(w.findAllComponents(TimelineStrip)[2].text()).toContain("1")
-    await w.findAllComponents(TimelineStrip)[2].findAll("button")[0].trigger("click")
-    await flushPromises()
-    expect(router.currentRoute.value.query.date).toBe("2023-05-01")
+    expect(router.currentRoute.value.query).toEqual({ year: "2023" })
+    expect(w.findComponent(MonthBlock).exists()).toBe(true)
+    expect(w.findComponent(DayBlock).exists()).toBe(false)
+    expect(w.text()).toContain("请选择月份查看照片")
+    const callsAfter = fetchFn.mock.calls.filter((c) =>
+      String(c[0]).includes("/api/timeline/images")).length
+    expect(callsAfter).toBe(callsBefore)
   })
 
-  it("未知日期 chip：写 unknown=1 且收起月/日条带", async () => {
+  it("年视图月块只有有照片的月可点；零照片月禁用", async () => {
+    const { w } = await mountView({ year: "2023" })
+    const months = w.findComponent(MonthBlock).findAll("button")
+    expect(months).toHaveLength(12)
+    expect(months[0].attributes("disabled")).toBeDefined()  // 一月无照片
+    expect(months[4].attributes("disabled")).toBeUndefined() // 五月有照片
+  })
+
+  it("点月写 month query 展示整月；再点已选月从日视图回到月视图", async () => {
+    const { w, router } = await mountView({ date: "2024-03-12" })
+    await flushPromises()
+    const mar = w.findComponent(MonthBlock).findAll("button")[2]
+    expect(mar.attributes("aria-pressed")).toBe("true")
+    await mar.trigger("click")
+    await flushPromises()
+    expect(router.currentRoute.value.query.month).toBe("2024-03")
+    expect(router.currentRoute.value.query.date).toBeUndefined()
+    expect(w.findAll("img").some((im) => im.attributes("alt") === "p40.jpg")).toBe(true)
+    // 月视图：日块外框选中态
+    expect(w.findComponent(DayBlock).find(".day-frame").classes())
+      .toContain("border-primary")
+  })
+
+  it("点日写 date query；零照片日禁用不可点", async () => {
+    const { w, router } = await mountView({ month: "2024-03" })
+    await flushPromises()
+    const days = w.findComponent(DayBlock).findAll("button")
+    expect(days[0].attributes("disabled")).toBeDefined()  // 3 月 1 日无照片
+    await days[11].trigger("click")                       // 12 日有照片
+    await flushPromises()
+    expect(router.currentRoute.value.query.date).toBe("2024-03-12")
+    expect(router.currentRoute.value.query.month).toBeUndefined()
+  })
+
+  it("?year= 深链反选年；不存在年份 12 月全禁用且不改 URL", async () => {
+    const { w, router } = await mountView({ year: "1999" })
+    expect(router.currentRoute.value.query.year).toBe("1999")
+    const months = w.findComponent(MonthBlock).findAll("button")
+    expect(months.every((b) => b.attributes("disabled") !== undefined)).toBe(true)
+    expect(w.findComponent(DayBlock).exists()).toBe(false)
+    expect(w.text()).toContain("请选择月份查看照片")
+  })
+
+  it("多参并存按 date>month>year 归一", async () => {
+    const first = await mountView({
+      date: "2024-03-12", month: "2024-04", year: "2023",
+    })
+    expect(first.router.currentRoute.value.query.date).toBe("2024-03-12")
+    const second = await mountView({ month: "2024-03", year: "2023" })
+    expect(second.router.currentRoute.value.query.month).toBe("2024-03")
+    expect(second.w.findComponent(DayBlock).exists()).toBe(true)
+  })
+
+  it("零照片 month query：空状态文案且不改 URL", async () => {
+    const { w, router } = await mountView({ month: "2024-02" })
+    await flushPromises()
+    expect(router.currentRoute.value.query.month).toBe("2024-02")
+    expect(w.text()).toContain("该月份没有照片")
+  })
+
+  it("query 日期在树中不存在：空状态且不改 URL", async () => {
+    const { w, router } = await mountView({ date: "2020-01-01" })
+    await flushPromises()
+    expect(router.currentRoute.value.query.date).toBe("2020-01-01")
+    expect(w.text()).toContain("没有照片")
+  })
+
+  it("未知日期：写 unknown=1，月/日块隐藏", async () => {
     const { w, router } = await mountView()
-    const unknownChip = w.findAllComponents(TimelineStrip)[0]
-      .findAll("button").find((b) => b.text().includes("未知日期"))!
+    const unknownChip = w.findComponent(YearStrip).findAll("button")
+      .find((b) => b.text().includes("未知日期"))!
     await unknownChip.trigger("click")
     await flushPromises()
     expect(router.currentRoute.value.query.unknown).toBe("1")
-    expect(w.findAllComponents(TimelineStrip)).toHaveLength(1)
+    expect(w.findComponent(MonthBlock).exists()).toBe(false)
+    expect(w.findComponent(DayBlock).exists()).toBe(false)
     expect(w.findAll("img").some((im) => im.attributes("alt") === "p99.jpg")).toBe(true)
   })
 
   it("total 201 出现分页；翻页拉 page=2", async () => {
     const { w } = await mountView({ date: "2024-03-12" })
     await flushPromises()
-    expect(w.findAllComponents(PaginationBar).length).toBe(1)
+    expect(w.findComponent(PaginationBar).exists()).toBe(true)
     const next = w.findAll("button").find((b) => b.text() === "下一页")!
     await next.trigger("click")
     await flushPromises()
     expect(w.findAll("img").some((im) => im.attributes("alt") === "p12.jpg")).toBe(true)
-  })
-
-  it("query 日期在树中不存在：显示空状态且不改写 URL", async () => {
-    const { w, router } = await mountView({ date: "2020-01-01" })
-    await flushPromises()
-    expect(router.currentRoute.value.query.date).toBe("2020-01-01")
-    expect(w.text()).toContain("没有照片")
   })
 
   it("树加载失败显示重试按钮", async () => {
@@ -183,10 +244,7 @@ describe("TimelineView 下钻与 URL 状态", () => {
     expect(w.text()).toContain("重试")
   })
 
-  it("当日图片页 500：错误面板可经重试恢复网格（树成功）", async () => {
-    // 重试前所有 /api/timeline/images 请求均 500；翻开关后后续请求成功。
-    // 用标志位而非一次性计数：挂载期 watcher 与 init 可能各发一次图片请求，
-    // 标志位保证重试前的每次请求都确定失败、与调用次数无关。
+  it("当日图片 500：错误面板可经重试恢复", async () => {
     let imagesFail = true
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const u = String(input)
@@ -213,8 +271,6 @@ describe("TimelineView 下钻与 URL 状态", () => {
     await flushPromises()
     expect(w.find('[role="alert"]').exists()).toBe(true)
     const retry = w.findAll("button").find((b) => b.text() === "重试")!
-    expect(retry).toBeTruthy()
-
     imagesFail = false
     await retry.trigger("click")
     await flushPromises()
@@ -223,13 +279,11 @@ describe("TimelineView 下钻与 URL 状态", () => {
     expect(w.findAll("img").some((im) => im.attributes("alt") === "p11.jpg")).toBe(true)
   })
 
-  it("选择模式：勾选累计并发起批量下载", async () => {
+  it("选择模式：勾选累计并发起批量下载；切换上下文清空选择", async () => {
     const { w, fetchFn } = await mountView({ date: "2024-03-12" })
     await flushPromises()
-    // 2024-03-12 第 1 页 mock 返回 id 11、21
     const selectBtn = w.findAll("button").find((b) => b.text() === "选择")!
     await selectBtn.trigger("click")
-    expect(w.text()).toContain("已选 0 项")
     await w.find(".lb-grid-cell button").trigger("click")
     await flushPromises()
     expect(w.text()).toContain("已选 1 项")
@@ -240,28 +294,17 @@ describe("TimelineView 下钻与 URL 状态", () => {
       String(c[0]).includes("/api/download-batch"))
     expect(post).toBeTruthy()
     expect(JSON.parse((post![1] as RequestInit).body as string)).toEqual({ image_ids: [11] })
-  })
 
-  it("切换日期/未知态时退出选择模式并清空选择", async () => {
-    const { w } = await mountView({ date: "2024-03-12" })
-    await flushPromises()
-    const selectBtn = w.findAll("button").find((b) => b.text() === "选择")!
-    await selectBtn.trigger("click")
-    await w.find(".lb-grid-cell button").trigger("click")
-    await flushPromises()
-    expect(w.text()).toContain("已选 1 项")
-    // 同年条带点「未知日期」切换上下文（与未知日期用例同一导航路径）
-    const unknownChip = w.findAllComponents(TimelineStrip)[0]
-      .findAll("button").find((b) => b.text().includes("未知日期"))!
+    // 切到未知日期：选择模式退出、选择集清空
+    const unknownChip = w.findComponent(YearStrip).findAll("button")
+      .find((b) => b.text().includes("未知日期"))!
     await unknownChip.trigger("click")
     await flushPromises()
-    // 底部浮动工具条与「已选 N 项」一并消失，选择入口按钮回归
     expect(w.text()).not.toContain("已选")
     expect(w.findAll("button").some((b) => b.text() === "选择")).toBe(true)
   })
 
-  it("换日加载期间保留旧网格，避免文档高度骤变导致滚动跳动", async () => {
-    // 第二个日期的请求受控挂起，用于观察 loading 期间 DOM 是否卸载旧网格
+  it("换日加载期间保留旧网格，避免文档高度骤变", async () => {
     let resolvePending: (r: Response) => void = () => {}
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const u = String(input)
@@ -294,9 +337,8 @@ describe("TimelineView 下钻与 URL 状态", () => {
 
     await router.replace({ query: { date: "2024-04-01" } })
     await flushPromises()
-    // 请求未决：旧网格必须仍在（旧实现会用一行“加载中”替换，img 全部消失）
     expect(w.findAll("img").some((im) => im.attributes("alt") === "p11.jpg")).toBe(true)
-    expect(w.text()).not.toContain("该日期没有照片")
+    expect(w.text()).not.toContain("没有照片")
 
     resolvePending(json({ items: [dayImage(30, "2024-04-01")], total: 1, page: 1, page_size: 200 }))
     await flushPromises()
