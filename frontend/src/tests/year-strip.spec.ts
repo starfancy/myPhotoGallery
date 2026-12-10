@@ -1,7 +1,13 @@
 import { flushPromises, mount } from "@vue/test-utils"
-import { describe, expect, it, vi } from "vitest"
+import { beforeAll, describe, expect, it, vi } from "vitest"
 import YearStrip from "../components/timeline/YearStrip.vue"
 import type { YearItem } from "../components/timeline/YearStrip.vue"
+
+beforeAll(() => {
+  vi.stubGlobal("ResizeObserver", class {
+    observe() {} unobserve() {} disconnect() {}
+  })
+})
 
 const ITEMS: YearItem[] = [
   { key: 2023, label: "2023", count: 10, ariaLabel: "2023年，10 张" },
@@ -10,16 +16,28 @@ const ITEMS: YearItem[] = [
     ariaLabel: "未知日期，2 张" },
 ]
 
+/** 让容器在 jsdom 中表现为可横向滚动，返回修改几何属性的工具函数。 */
+function mockScrollGeometry(w: ReturnType<typeof mount>,
+                            scrollWidth: number, clientWidth: number) {
+  const el = w.find(".year-scroll").element as HTMLElement
+  Object.defineProperty(el, "scrollWidth", { configurable: true, value: scrollWidth })
+  Object.defineProperty(el, "clientWidth", { configurable: true, value: clientWidth })
+  return el
+}
+
 describe("YearStrip", () => {
-  it("横向不换行；每个药丸后都有连线（含末尾收尾箭头）", () => {
+  it("横向不换行；连线只在节点之间，末尾未知节点两侧无连线", () => {
     const w = mount(YearStrip, {
       props: { items: ITEMS, selectedKey: null, ariaLabel: "按年选择" },
     })
-    expect(w.find(".overflow-x-auto").exists()).toBe(true)
+    expect(w.find(".year-scroll").exists()).toBe(true)
     expect(w.find(".flex.w-max").exists()).toBe(true)
-    expect(w.findAll("button")).toHaveLength(3)
-    expect(w.findAll(".year-connector")).toHaveLength(3)
+    expect(w.findAll("button")).toHaveLength(5) // 3 个年份药丸 + 2 个边缘箭头
+    expect(w.findAll(".year-connector")).toHaveLength(2)
     expect(w.find('[aria-label="按年选择"]').exists()).toBe(true)
+    // 未知日期是最后一个节点，它后面不得再跟连线
+    const unknownBtn = w.findAll("button").find((b) => b.text().includes("未知日期"))!
+    expect(unknownBtn.element.nextElementSibling).toBeNull()
   })
 
   it("未知日期节点透传 outline 变体", () => {
@@ -34,8 +52,60 @@ describe("YearStrip", () => {
     const w = mount(YearStrip, {
       props: { items: ITEMS, selectedKey: null, ariaLabel: "按年选择" },
     })
-    await w.findAll("button")[1].trigger("click")
+    const yearPills = w.findAll("button").filter((b) => b.text().includes("2024"))
+    await yearPills[0].trigger("click")
     expect(w.emitted("select")?.[0]).toEqual([2024])
+  })
+
+  it("不可滚动时边缘箭头隐藏；滚动到中段两箭头均显示", async () => {
+    const w = mount(YearStrip, {
+      props: { items: ITEMS, selectedKey: null, ariaLabel: "按年选择" },
+    })
+    const left = w.find('[aria-label="向左滚动年份"]')
+    const right = w.find('[aria-label="向右滚动年份"]')
+    // jsdom 初始几何全 0：不可滚动，两箭头隐藏
+    expect(left.element.style.display).toBe("none")
+    expect(right.element.style.display).toBe("none")
+
+    const el = mockScrollGeometry(w, 1000, 400)
+    Object.defineProperty(el, "scrollLeft", { configurable: true, writable: true, value: 0 })
+    el.dispatchEvent(new Event("scroll"))
+    await flushPromises()
+    expect(left.element.style.display).toBe("none")
+    expect(right.element.style.display).not.toBe("none")
+
+    Object.defineProperty(el, "scrollLeft", { configurable: true, writable: true, value: 300 })
+    el.dispatchEvent(new Event("scroll"))
+    await flushPromises()
+    expect(left.element.style.display).not.toBe("none")
+    expect(right.element.style.display).not.toBe("none")
+
+    Object.defineProperty(el, "scrollLeft", {
+      configurable: true, writable: true, value: 1000 - 400,
+    })
+    el.dispatchEvent(new Event("scroll"))
+    await flushPromises()
+    expect(left.element.style.display).not.toBe("none")
+    expect(right.element.style.display).toBe("none")
+  })
+
+  it("点右箭头以容器宽度的 80% 向右滚动，点左箭头反向", async () => {
+    const scrollBySpy = vi.fn()
+    const original = Element.prototype.scrollBy
+    Element.prototype.scrollBy = scrollBySpy
+    try {
+      const w = mount(YearStrip, {
+        props: { items: ITEMS, selectedKey: null, ariaLabel: "按年选择" },
+      })
+      mockScrollGeometry(w, 1000, 400)
+      await w.find('[aria-label="向右滚动年份"]').trigger("click")
+      expect(scrollBySpy).toHaveBeenCalledTimes(1)
+      expect(scrollBySpy.mock.calls[0][0].left).toBeCloseTo(320, 5)
+      await w.find('[aria-label="向左滚动年份"]').trigger("click")
+      expect(scrollBySpy.mock.calls[1][0].left).toBeCloseTo(-320, 5)
+    } finally {
+      Element.prototype.scrollBy = original
+    }
   })
 
   it("选中变化仅用容器 scrollLeft 居中，不调 scrollIntoView", async () => {
@@ -46,10 +116,10 @@ describe("YearStrip", () => {
       const w = mount(YearStrip, {
         props: { items: ITEMS, selectedKey: null, ariaLabel: "按年选择" },
       })
-      const container = w.element as HTMLElement
+      const container = w.find(".year-scroll").element as HTMLElement
       vi.spyOn(container, "getBoundingClientRect").mockReturnValue(
         { left: 0, width: 400 } as DOMRect)
-      const chip = w.findAll("button")[1].element as HTMLElement
+      const chip = w.findAll("button").find((b) => b.text().includes("2024"))!.element as HTMLElement
       vi.spyOn(chip, "getBoundingClientRect").mockReturnValue(
         { left: 600, width: 80 } as DOMRect)
       await w.setProps({ selectedKey: 2024 })
