@@ -52,7 +52,8 @@ const sizeClasses: Record<string, string> = {
 const stateClasses = computed(() => {
   if (props.selected) return "border-transparent bg-primary text-white shadow-md -translate-y-[3px]"
   if (props.count === 0) {
-    return "border-transparent bg-surface-3 text-ink-muted cursor-not-allowed dark:bg-surface-2"
+    // 与默认态 surface-2 拉开明度：浅色用更深的 surface-4，深色用 surface-3（默认态为 surface-2）
+    return "border-transparent bg-surface-4 text-ink-muted cursor-not-allowed dark:bg-surface-3"
   }
   if (props.variant === "outline") {
     return "border-line-strong bg-transparent text-ink-2 hover:bg-surface-2"

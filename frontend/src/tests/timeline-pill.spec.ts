@@ -41,6 +41,18 @@ describe("TimelinePill", () => {
     expect(w.find(".pill-count").exists()).toBe(true)
   })
 
+  it("零照片禁用态与默认态拉开明度反差（浅 bg-surface-4 / 深 bg-surface-3）", () => {
+    const w = mount(TimelinePill, {
+      props: { label: "1月", count: 0, selected: false, size: "month",
+               ariaLabel: "1月，无照片" },
+    })
+    const cls = w.find("button").classes().join(" ")
+    expect(cls).toContain("bg-surface-4")
+    expect(cls).toContain("dark:bg-surface-3")
+    // 旧的弱反差配色不得残留
+    expect(cls).not.toContain("dark:bg-surface-2")
+  })
+
   it("outline 变体带描边 class", () => {
     const w = mount(TimelinePill, {
       props: { label: "未知日期", count: 5, selected: false, size: "wide",
