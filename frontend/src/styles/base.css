@@ -121,6 +121,17 @@ html {
 }
 
 /*
+ * 用 :where() 把选择器特异性降为 0：裸 [type=button] 与 .bg-primary 等工具类
+ * 同为 (0,1,0)，而本文件在 virtual:uno.css 之后导入，同特异性后发胜会让所有
+ * primary 按钮的工具类背景被这条 transparent 吃掉（CDP 实测 computed 背景为
+ * rgba(0,0,0,0)，选中态白字不可见）。:where() 后任意单类工具类都能稳定覆盖；
+ * 无 bg 工具类的裸按钮仍由本规则（作者样式 > UA 默认）保持透明，初衷不变。
+ */
+:where(button, [type="button"], [type="reset"], [type="submit"]) {
+  background-color: transparent;
+}
+
+/*
  * UnoCSS 的 .sr-only 以 `position:absolute; width:1px; height:1px` 隐藏元素，
  * 但 HTML <table> 是表格布局盒：声明的 width/height 小于内容最小尺寸时会被
  * 浏览器按内容尺寸覆盖。结果：sr-only 表格以真实尺寸（分析面板月表约 77 行
@@ -132,20 +143,7 @@ table.sr-only {
   display: block;
 }
 
-/*
- * @unocss/reset/tailwind-compat.css 出于对第三方组件库的兼容，把
- *   button, [type='button'], [type='reset'], [type='submit']
- *     { background-color: transparent; }
- * 这一条注释掉了。本项目未使用第三方 UI 库，且是深色主题，
- * 浏览器默认的浅色 buttonface 背景在此处非常突兀，故显式恢复。
- * 仍可通过 UnoCSS 的 bg-* 工具类正常覆盖。
- */
-button,
-[type="button"],
-[type="reset"],
-[type="submit"] {
-  background-color: transparent;
-}
+/* 按钮 transparent 重置已上移并以 :where() 降特异性（见本文件前部说明）。 */
 
 /* 键盘用户：Tab 第一跳显示「跳到主内容」，默认视觉隐藏在视口外 */
 .skip-link {
