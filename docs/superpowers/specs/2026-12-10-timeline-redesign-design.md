@@ -125,9 +125,10 @@
 
 ### 4.2 YearStrip
 
-- 结构：`overflow-x-auto` 外壳 + 内层 `flex w-max items-center`；年药丸为 `size="wide"`，相邻两个节点之间插入一个连线元素（1px 横线 + 末端 chevron 箭头，纯 CSS/SVG，随内容一起横向滚动）；最后一个节点之后再放一个同样的「横线 + 箭头」收尾元素，形态与参考图一致。
+- 结构：`overflow-x-auto` 外壳（CSS 隐藏原生滚动条：`scrollbar-width:none` + `::-webkit-scrollbar{display:none}`，滚动能力与触屏横滑保留）+ 内层 `flex w-max items-center`；年药丸为 `size="wide"`，**连线只在相邻节点之间**渲染（N 个节点 N−1 条，1px 横线 + 末端 chevron，随内容横向滚动）；末位「未知日期」节点两侧均无连线。
+- 左右边缘各一个圆形滚动按钮（绝对定位、半透明表面底 + 投影），按 `scrollLeft`/`scrollWidth`/`clientWidth` 实时显隐（1px 容差），点击滚动 80% 容器宽，`prefers-reduced-motion` 下瞬时滚动；尺寸变化由 ResizeObserver 跟踪。
 - 「未知日期」节点：`variant="outline"` 描边药丸，位于末尾；`unknown_count === 0` 时不渲染。
-- 选中项变化后的横向居中：沿用现组件的纯容器 `scrollLeft` 方案（限定本容器查询、绝不调用 `scrollIntoView`），保留两个现有滚动测试的断言思路。
+- 选中项变化后的横向居中：沿用纯容器 `scrollLeft` 方案（限定本容器查询、绝不调用 `scrollIntoView`）。
 
 ### 4.3 MonthBlock
 
@@ -139,9 +140,9 @@
 
 - 外层同型外框容器；props 接收年、月与该月节点的日计数表。
 - 组件内用 `new Date(year, month - 1, day)` 推算 1 日至月末及每日 `getDay()`（0=周日）；月末由 `new Date(year, month, 0).getDate()` 自然处理闰年。
-- **周分组**：以周一为一周起点，每个 getDay()===1 开新组；首组为月初残周、末组为月末残周。每组是一个 `flex shrink-0` 小容器（组内不折断），块级容器 `flex-wrap`，组间距约为组内间距 2 倍，换行只发生在组边界。
-- 日药丸 `size="day"`：主标签为日期数字，副标签为星期汉字（日/一/二/三/四/五/六）；周末（getDay 0/6）副标签用强调蓝，工作日用 ink-muted。
-- `frameActive` prop（= 月视图：月已选、日未选）为真时，外框改为强调色描边（`border-primary`，必要时配浅晕影）；日视图下外框回到中性。
+- **固定 7 列星期网格**（2026-12-10 冒烟修订，替代原周分组 flex 方案）：容器 `grid grid-cols-7`，每个日药丸以 `gridColumnStart = ((getDay()+6) % 7) + 1` 落到周一开头的固定列（周一=1…周日=7），月初残周自然留空；换行后上下行始终按星期列对齐，解决可变宽周组换行后错位。
+- 日药丸 `size="day"`：主标签为日期数字，副标签为星期汉字（日/一/二/三/四/五/六）；周末（getDay 0/6）副标签用强调蓝，工作日用 ink-muted；最小宽度 36px，配合 `minmax(0,1fr)` 网格列适配 360px 窄屏。
+- `frameActive` prop（= 月视图：月已选、日未选）为真时，外框为柔蓝描边 + 淡蓝底：`border-primary/40 bg-primary/5 shadow-sm dark:bg-primary-soft/30`；日视图下外框回到中性 `border-line`。
 
 ---
 
@@ -149,11 +150,14 @@
 
 | 元素 | 默认 | 选中 | 禁用（count=0） |
 |---|---|---|---|
-| 年/月/日药丸 | `bg-surface-2 text-ink-2`，`hover:bg-surface-3` | `bg-primary text-white` + `translateY(-3px)` + 投影 | `bg-surface-3 text-ink-muted`（深色主题用 `bg-surface-2`），`cursor-not-allowed` |
+| 年/月/日药丸 | `bg-surface-2 text-ink-2`，`hover:bg-surface-3` | `bg-primary text-white` + `translateY(-3px)` + 投影 | 浅色 `bg-surface-4`、深色 `dark:bg-surface-3` + `text-ink-muted`，`cursor-not-allowed`（与默认态拉开明度） |
 | 数量数字 | `text-ink-muted`，独立一行固定行高 | 白色 90% 透明 | 不渲染，留等高空位 |
-| 月/日块外框 | `border-line` | 日块在月视图下 `border-primary` | — |
-| 未知日期药丸 | 透明底 + `border border-line-strong` | 同选中态 | 不渲染（count=0） |
-| 连线/箭头 | `text-line-strong` | — | — |
+| 月/日块外框 | `border-line` | 日块在月视图下 `border-primary/40` + `bg-primary/5` + `shadow-sm`（深色 `dark:bg-primary-soft/30`） | — |
+| 未知日期药丸 | 透明底 + `border border-line-strong`（描边分支与背景分支互斥，不堆叠 bg 工具类） | 同选中态 | 不渲染（count=0） |
+| 连线/箭头 | `text-line-strong`，仅相邻节点间存在 | — | — |
+| 年条带边缘滚动按钮 | 圆形半透明表面 + 投影，按可滚动方向显隐；原生滚动条隐藏 | — | — |
+
+> 全局前提（2026-12-10 层叠修复）：base.css 的按钮透明背景重置必须以 `:where()` 降特异性，否则同特异性 (0,1,0) 的 `.bg-primary` 等工具类会因导入顺序被吃掉，选中态白字不可见；`base-css.spec.ts` 是该约束的回归守卫。
 | 周末星期字 | `text-primary`（浅色）/ `text-primary-text`（深色） | 选中药丸内统一为白色 | 跟随禁用色 |
 
 - 圆角：年药丸 `rounded-2xl`；月/日药丸 `rounded-xl`；外框 `rounded-2xl`。

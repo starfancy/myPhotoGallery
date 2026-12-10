@@ -2289,3 +2289,16 @@ git commit -m "fix(timeline): 真实库冒烟修复"
 7. 后端补 month 模式 viewer 授权范围测试（spec §2.3 硬性要求）。
 
 Fast-follow（终审接受、不在本分支修）：窄视口周组横向溢出（M-4，冒烟第 10 项）、形状合法但越界 query 的幽灵日历（M-5）、loadImages 在途请求守卫/乱序与双 GET（M-6）、畸形 `?year=abc` 挂载重定向行为（spec 未约束）。
+
+---
+
+## 真实库冒烟反馈修复（2026-12-10，第二轮）
+
+用户在真实库冒烟后提出 6 条反馈，根因与修复如下（commit 447b1c9 起）：
+
+1. **选中文字不可见（根因是全局层叠缺陷，非时间线独有）**：base.css 的按钮 `background-color:transparent` 重置用裸属性选择器，与 `.bg-primary` 同为 (0,1,0) 且 base.css 在 uno.css 之后导入，后发胜导致**全 app** primary 按钮背景被吃（CDP 实证 computed bg 为透明）。改为 `:where(...)` 把特异性降为 0；新增 `base-css.spec.ts` 源码守卫。
+2. **`2022年9月NaN日`**：`selectedDay` 正则只有年一个捕获组却取 `d[3]`，恒为 undefined→NaN，日选中态同时失效。补全为三组正则并加回归测试。
+3. **日块外框柔化**：月视图外框由纯蓝实描边改为 `border-primary/40 bg-primary/5 shadow-sm dark:bg-primary-soft/30`（用户选定方案）。
+4. **禁用反差不足**：禁用药丸浅色改 `bg-surface-4`、深色改 `dark:bg-surface-3`（原与默认态同为 surface-2/3 差距过小）。
+5. **年条带滚动**：隐藏原生滚动条（scrollbar-width:none + webkit），左右边缘加圆形箭头按钮（按 scrollLeft/scrollWidth 实时显隐，点击滚 80% 容器宽，reduced-motion 下瞬时），触屏原生横滑保留。
+6. **未知日期两侧无箭头 + 星期对齐**：连线只在相邻节点间渲染（N 节点 N-1 条，末位未知节点无连线）；日块从可变宽周组 flex 改为固定 `grid-cols-7` 网格，首日按 `((getDay+6)%7)+1` 做列偏移，换行后始终按星期列对齐；日药丸 min-w 收到 36px 以改善 360px 窄屏（M-4 缓解，仍需真机确认）。
