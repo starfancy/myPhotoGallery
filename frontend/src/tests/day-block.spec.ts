@@ -75,16 +75,24 @@ describe("DayBlock 折叠/展开", () => {
     // 首格为上月 2/26，末格为 3/31（周五），无尾补
     expect(popCells[0].attributes("aria-label")).toContain("上月")
     expect(popCells[34].text()).toContain("31")
+    // 再次点击切换按钮：浮层收起，aria-expanded 回到 false
+    await w.find('[aria-label="收起完整日历"]').trigger("click")
+    expect(w.find("#day-popover").exists()).toBe(false)
+    expect(w.find('[aria-label="展开完整日历"]').attributes("aria-expanded")).toBe("false")
   })
 
-  it("浮层内点当月有照片日：emit 并自动折叠", async () => {
+  it("浮层内点当月有照片日：emit 并自动折叠，焦点回到展开按钮", async () => {
     const w = mount(DayBlock, { props: props() })
-    await w.find('[aria-label="展开完整日历"]').trigger("click")
+    const toggle = w.find('[aria-label="展开完整日历"]')
+    // jsdom 下挂载容器未连接 document，真实 focus() 为空操作；按 Esc 用例同法 spy
+    const focusSpy = vi.spyOn(toggle.element as HTMLElement, "focus")
+    await toggle.trigger("click")
     const day12 = w.findAll("#day-popover button[aria-pressed]")
       .find((b) => b.attributes("aria-label")?.startsWith("12日"))!
     await day12.trigger("click")
     expect(w.emitted("select")?.[0]).toEqual([12])
     expect(w.find("#day-popover").exists()).toBe(false)
+    expect(focusSpy).toHaveBeenCalledTimes(1)
   })
 
   it("Esc 关闭浮层且焦点回到展开按钮；容器外部点击关闭", async () => {
@@ -113,5 +121,68 @@ describe("DayBlock 折叠/展开", () => {
     expect(w.find("#day-popover").exists()).toBe(true)
     await w.setProps({ month: 4 })
     expect(w.find("#day-popover").exists()).toBe(false)
+  })
+
+  it("邻月防泄漏：上月 lead 格不吃当月同号 counts/selected，当月格正常选中显数", async () => {
+    // 2024-09-01 周日：lead 为 8/26..8/31（6 格），tail 为 10/1..10/6（6 格）
+    const w = mount(DayBlock, {
+      props: props({ year: 2024, month: 9, counts: { 26: 5 }, selectedDay: 26 }),
+    })
+    await w.find('[aria-label="展开完整日历"]').trigger("click")
+    const popCells = w.findAll("#day-popover button[aria-pressed]")
+    // 上月 8/26 lead 格：counts[26]=5 不得泄漏为张数，selectedDay=26 也不得选中
+    const aug26 = popCells.find((b) => b.attributes("aria-label")?.startsWith("8月26日"))
+    expect(aug26).toBeDefined()
+    expect(aug26!.attributes("aria-label")).toContain("上月")
+    expect(aug26!.attributes("disabled")).toBeDefined()
+    expect(aug26!.attributes("aria-pressed")).toBe("false")
+    // 当月 9/26：aria-pressed=true 且显示 5 张
+    const sep26 = popCells.find((b) => b.attributes("aria-label")?.startsWith("26日"))
+    expect(sep26).toBeDefined()
+    expect(sep26!.attributes("aria-label")).toContain("星期")
+    expect(sep26!.attributes("aria-pressed")).toBe("true")
+    expect(sep26!.text()).toContain("5")
+  })
+
+  it("折叠行（含 9/1 的周）：上月 8/26 邻月格禁用，同号 counts 不泄漏", () => {
+    // selectedDay=null → 锚点为 1 号；9/1 周日，周一起该周为 8/26..9/1
+    const w = mount(DayBlock, {
+      props: props({ year: 2024, month: 9, counts: { 26: 5 }, selectedDay: null }),
+    })
+    const cells = w.findAll(".day-frame button[aria-pressed]")
+    const aug26 = cells.find((b) => b.attributes("aria-label")?.startsWith("8月26日"))
+    expect(aug26).toBeDefined()
+    expect(aug26!.attributes("aria-label")).toContain("上月")
+    expect(aug26!.attributes("disabled")).toBeDefined()
+  })
+
+  it("整月格数：闰二月（2024）与平二月（2023）均补齐为 35 格", async () => {
+    // 2024-02 闰年：lead 3 + 29 + tail 3 = 35
+    const leap = mount(DayBlock, {
+      props: props({ year: 2024, month: 2, counts: {}, selectedDay: null }),
+    })
+    await leap.find('[aria-label="展开完整日历"]').trigger("click")
+    expect(leap.findAll("#day-popover button[aria-pressed]")).toHaveLength(35)
+
+    // 2023-02 平年：lead 2 + 28 + tail 5 = 35
+    const flat = mount(DayBlock, {
+      props: props({ year: 2023, month: 2, counts: {}, selectedDay: null }),
+    })
+    await flat.find('[aria-label="展开完整日历"]').trigger("click")
+    expect(flat.findAll("#day-popover button[aria-pressed]")).toHaveLength(35)
+  })
+
+  it("跨年折叠行：2025-01 首周含上年 12 月邻月格且禁用", () => {
+    // 2025-01-01 周三：锚定 1 号的周为 2024-12-30（周一）..2025-01-05
+    const w = mount(DayBlock, {
+      props: props({ year: 2025, month: 1, selectedDay: null }),
+    })
+    const cells = w.findAll(".day-frame button[aria-pressed]")
+    const decNeighbor = cells.find(
+      (b) => b.attributes("aria-label")?.includes("上月")
+        && b.attributes("aria-label")?.includes("12月"),
+    )
+    expect(decNeighbor).toBeDefined()
+    expect(decNeighbor!.attributes("disabled")).toBeDefined()
   })
 })

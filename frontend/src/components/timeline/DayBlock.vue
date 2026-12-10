@@ -78,7 +78,6 @@ interface DayCell {
   date: Date
   day: number
   weekday: number          // getDay()：0=周日 … 6=周六
-  weekdayColumn: number    // 周一=1 … 周日=7
   weekLabel: string
   inMonth: boolean
 }
@@ -104,7 +103,6 @@ function makeCell(date: Date): DayCell {
     date,
     day: date.getDate(),
     weekday,
-    weekdayColumn: ((weekday + 6) % 7) + 1,
     weekLabel: WEEK_LABELS[weekday],
     inMonth: date.getFullYear() === props.year && date.getMonth() === props.month - 1,
   }
@@ -163,6 +161,8 @@ function onPopoverSelect(c: DayCell) {
   if (!c.inMonth) return
   emit("select", c.day)
   expanded.value = false
+  // 按钮被 v-if 移除后焦点会掉到 body，手动回焦到展开按钮（同 Esc 路径）
+  toggleEl.value?.focus()
 }
 
 function toggle() {
@@ -198,8 +198,7 @@ watch(() => [props.year, props.month], () => { expanded.value = false })
 <style scoped>
 @media (prefers-reduced-motion: reduce) {
   .day-frame,
-  .day-popover,
-  .day-popover svg {
+  svg {
     transition: none;
   }
 }
