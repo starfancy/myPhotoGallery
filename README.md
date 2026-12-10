@@ -37,6 +37,16 @@ they are.
   both images and subfolders), scene/date filters in search, and a
   tag-distribution panel on the admin overview. Tagging is optional —
   without model files the server runs exactly as before.
+- Timeline (`/timeline`): cross-gallery browsing by capture date across all
+  galleries you can access. A horizontally scrolling year strip with edge
+  arrow buttons (touch swipe works too), a 12-month block, and a compact day
+  block that shows one week at a time and expands to a full-month popover.
+  Every year/month/day cell carries its photo count; days without photos are
+  disabled and neighbor-month filler days are dimmed. Four URL-shareable
+  contexts (`?year=`, `?month=`, `?date=`, `?unknown=1`) make every view
+  linkable, including an "unknown date" bucket for photos without EXIF
+  timestamps. The resulting grids reuse the standard lightbox, selection,
+  and batch-download features.
 - Light/dark theme that follows the OS setting; 44px touch targets on phones
   and keyboard/screen-reader accessibility support.
 
