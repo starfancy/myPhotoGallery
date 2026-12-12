@@ -62,7 +62,7 @@
   - curvePoints.ts：`CURVE_MIN_GAP = 0.005`、`addPoint`、`movePoint`、`removePoint`
 - Consumes：无（本任务是 3B 地基）；删除 3A 的 `buildCurveLut`（全仓无生产调用方，仅旧测试引用）。
 
-- [ ] **Step 1: 先写 curve-points.spec.ts 跑红**
+- [x] **Step 1: 先写 curve-points.spec.ts 跑红**
 
 创建 `frontend/src/tests/curve-points.spec.ts`：
 
@@ -143,12 +143,12 @@ describe("curve point operations", () => {
 })
 ```
 
-- [ ] **Step 2: 跑红**
+- [x] **Step 2: 跑红**
 
 Run: `cd frontend && npx vitest run src/tests/curve-points.spec.ts`
 Expected: FAIL（curvePoints 模块不存在）
 
-- [ ] **Step 3: 实现 curvePoints.ts**
+- [x] **Step 3: 实现 curvePoints.ts**
 
 创建 `frontend/src/lib/adjustments/curvePoints.ts`：
 
@@ -217,7 +217,7 @@ export function removePoint(points: CurvePoint[], index: number): CurvePoint[] {
 }
 ```
 
-- [ ] **Step 4: 改 adjustment-curve.spec.ts 的烘焙断言跑红**
+- [x] **Step 4: 改 adjustment-curve.spec.ts 的烘焙断言跑红**
 
 把文件顶部 import 中的 `buildCurveLut` 换成 `buildCurveSetLut, createDefaultCurveSet`，并把整个 `describe("curve LUT baking", ...)` 块替换为：
 
@@ -278,12 +278,12 @@ describe("curve LUT baking (RGBA four-channel packing)", () => {
 })
 ```
 
-- [ ] **Step 5: 跑红确认**
+- [x] **Step 5: 跑红确认**
 
 Run: `cd frontend && npx vitest run src/tests/adjustment-curve.spec.ts`
 Expected: FAIL（buildCurveSetLut/createDefaultCurveSet 不存在、alpha 期望 0 实为 255）
 
-- [ ] **Step 6: 改造 curve.ts**
+- [x] **Step 6: 改造 curve.ts**
 
 整体替换 `frontend/src/lib/adjustments/curve.ts` 为：
 
@@ -453,12 +453,12 @@ export function buildCurveSetLut(set: CurveSet): Uint8ClampedArray {
 }
 ```
 
-- [ ] **Step 7: 跑绿 + 类型检查**
+- [x] **Step 7: 跑绿 + 类型检查**
 
 Run: `cd frontend && npx vitest run src/tests/curve-points.spec.ts src/tests/adjustment-curve.spec.ts && npx vue-tsc --noEmit`
 Expected: 全过、无类型错误（若有别处仍 import 已删除的 buildCurveLut，本步骤会暴露——预期只有旧测试引用，已在 Step 4 迁移）
 
-- [ ] **Step 8: 提交**
+- [x] **Step 8: 提交**
 
 ```bash
 git add frontend/src/lib/adjustments/curve.ts frontend/src/lib/adjustments/curvePoints.ts frontend/src/tests/adjustment-curve.spec.ts frontend/src/tests/curve-points.spec.ts
@@ -478,7 +478,7 @@ git commit -m "feat(adjust): 四通道曲线模型、控制点纯操作与 RGBA 
 - Consumes：Task 1 的 RGBA 打包 LUT（a=主、rgb=通道）。
 - 删除：3A 的 `evalCurveLut`（固定查红通道），旧测试迁移到新 API。
 
-- [ ] **Step 1: 改 color 测试跑红**
+- [x] **Step 1: 改 color 测试跑红**
 
 在 `frontend/src/tests/adjustments-color.spec.ts` 中：
 1. import 把 `evalCurveLut` 换成 `applyCurveSet, evalCurveLutChannel`（`identityCurveLut` 保留）。
@@ -526,7 +526,7 @@ describe("packed curve LUT lookup", () => {
 })
 ```
 
-- [ ] **Step 2: 改 shader 测试跑红**
+- [x] **Step 2: 改 shader 测试跑红**
 
 在 `frontend/src/tests/adjustments-shader.spec.ts` 新增两个 it（其余断言不动）：
 
@@ -548,12 +548,12 @@ describe("packed curve LUT lookup", () => {
   })
 ```
 
-- [ ] **Step 3: 跑红**
+- [x] **Step 3: 跑红**
 
 Run: `cd frontend && npx vitest run src/tests/adjustments-color.spec.ts src/tests/adjustments-shader.spec.ts`
 Expected: FAIL（evalCurveLutChannel 不存在、shader 仍是单级三采样）
 
-- [ ] **Step 4: 改 color.ts**
+- [x] **Step 4: 改 color.ts**
 
 把 color.ts 中旧的 `evalCurveLut` 函数整段替换为：
 
@@ -586,7 +586,7 @@ export function applyCurveSet(lut: Uint8ClampedArray, rgb: Rgb): Rgb {
 }
 ```
 
-- [ ] **Step 5: 改 shaderChunks.ts 的 curveStage**
+- [x] **Step 5: 改 shaderChunks.ts 的 curveStage**
 
 把现有 `curveStage` 整段替换为：
 
@@ -604,12 +604,12 @@ vec3 curveStage(vec3 c) {
 }
 ```
 
-- [ ] **Step 6: 跑绿 + 类型检查**
+- [x] **Step 6: 跑绿 + 类型检查**
 
 Run: `cd frontend && npx vitest run src/tests/adjustments-color.spec.ts src/tests/adjustments-shader.spec.ts && npx vue-tsc --noEmit`
 Expected: 全过、无类型错误
 
-- [ ] **Step 7: 提交**
+- [x] **Step 7: 提交**
 
 ```bash
 git add frontend/src/lib/adjustments/color.ts frontend/src/lib/adjustments/shaderChunks.ts frontend/src/tests/adjustments-color.spec.ts frontend/src/tests/adjustments-shader.spec.ts
@@ -628,7 +628,7 @@ git commit -m "feat(adjust): 曲线两级采样（主 .a → 通道 .rgb）TS/GL
 - Produces：常量 `GRAIN_LUMA_SHADOW = 0.5`；`grainDelta(x, y, amount, lumaValue): number`（新增第四参）。
 - 不变量：amount=0 时恒为 0；权重 `w = 0.5 + 0.5*luma`，暗部半幅、亮部满幅。
 
-- [ ] **Step 1: 改 color 测试跑红**
+- [x] **Step 1: 改 color 测试跑红**
 
 在 `frontend/src/tests/adjustments-color.spec.ts` 的 `describe("grain reference math", ...)` 中：
 1. import 补 `GRAIN_LUMA_SHADOW`。
@@ -665,7 +665,7 @@ describe("grain reference math", () => {
 })
 ```
 
-- [ ] **Step 2: 改 shader 测试跑红**
+- [x] **Step 2: 改 shader 测试跑红**
 
 在 `frontend/src/tests/adjustments-shader.spec.ts`：
 1. 效果常量 name=value 正则 it 中追加一行：
@@ -683,12 +683,12 @@ describe("grain reference math", () => {
   })
 ```
 
-- [ ] **Step 3: 跑红**
+- [x] **Step 3: 跑红**
 
 Run: `cd frontend && npx vitest run src/tests/adjustments-color.spec.ts src/tests/adjustments-shader.spec.ts`
 Expected: FAIL（GRAIN_LUMA_SHADOW 不存在、grainDelta 参数个数不匹配）
 
-- [ ] **Step 4: 改 color.ts**
+- [x] **Step 4: 改 color.ts**
 
 在常量区（`GRAIN_MAX` 旁）追加：
 
@@ -712,7 +712,7 @@ export function grainDelta(
 }
 ```
 
-- [ ] **Step 5: 改 shaderChunks.ts**
+- [x] **Step 5: 改 shaderChunks.ts**
 
 常量区追加：
 
@@ -732,12 +732,12 @@ vec3 grainStage(vec2 fragCoord, vec3 c) {
 }
 ```
 
-- [ ] **Step 6: 跑绿 + 类型检查**
+- [x] **Step 6: 跑绿 + 类型检查**
 
 Run: `cd frontend && npx vitest run src/tests/adjustments-color.spec.ts src/tests/adjustments-shader.spec.ts && npx vue-tsc --noEmit`
 Expected: 全过、无类型错误
 
-- [ ] **Step 7: 提交**
+- [x] **Step 7: 提交**
 
 ```bash
 git add frontend/src/lib/adjustments/color.ts frontend/src/lib/adjustments/shaderChunks.ts frontend/src/tests/adjustments-color.spec.ts frontend/src/tests/adjustments-shader.spec.ts
@@ -756,7 +756,7 @@ git commit -m "feat(adjust): 颗粒噪声随亮度加权（暗部半幅亮部满
 - Produces：`curves: Ref<CurveSet>`、`resetChannel(ch: CurveChannel): void`、`resetCurves(): void`；`dirty` 与 `resetAll` 覆盖曲线。
 - Consumes：Task 1 的 `createDefaultCurveSet/isDefaultCurveSet/CurveChannel/DEFAULT_CURVE_POINTS`。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `frontend/src/tests/use-adjustments.spec.ts` 顶部 import 追加曲线符号：
 
@@ -838,12 +838,12 @@ import {
   })
 ```
 
-- [ ] **Step 2: 跑红**
+- [x] **Step 2: 跑红**
 
 Run: `cd frontend && npx vitest run src/tests/use-adjustments.spec.ts`
 Expected: FAIL（curves/resetChannel/resetCurves 不存在）
 
-- [ ] **Step 3: 改造 useAdjustments.ts**
+- [x] **Step 3: 改造 useAdjustments.ts**
 
 整体替换 `frontend/src/lib/adjustments/useAdjustments.ts` 为：
 
@@ -935,12 +935,12 @@ export function useAdjustments() {
 }
 ```
 
-- [ ] **Step 4: 跑绿 + 类型检查**
+- [x] **Step 4: 跑绿 + 类型检查**
 
 Run: `cd frontend && npx vitest run src/tests/use-adjustments.spec.ts && npx vue-tsc --noEmit`
 Expected: 全过、无类型错误
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add frontend/src/lib/adjustments/useAdjustments.ts frontend/src/tests/use-adjustments.spec.ts
@@ -960,7 +960,7 @@ git commit -m "feat(adjust): useAdjustments 接入曲线状态与复位体系"
 - Emits：`update:curves(next: CurveSet)`、`commit()`、`reset-channel(ch: CurveChannel)`
 - 组件不持有渲染器、不做 LUT 烘焙；拖拽只发 update，pointerup/cancel 才发 commit。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 创建 `frontend/src/tests/curve-editor.spec.ts`：
 
@@ -1054,12 +1054,12 @@ describe("CurveEditor", () => {
 })
 ```
 
-- [ ] **Step 2: 跑红**
+- [x] **Step 2: 跑红**
 
 Run: `cd frontend && npx vitest run src/tests/curve-editor.spec.ts`
 Expected: FAIL（组件不存在）
 
-- [ ] **Step 3: 实现 CurveEditor.vue**
+- [x] **Step 3: 实现 CurveEditor.vue**
 
 创建 `frontend/src/components/editor/CurveEditor.vue`：
 
@@ -1251,12 +1251,12 @@ function onPointContextMenu(index: number): void {
 </style>
 ```
 
-- [ ] **Step 4: 跑绿 + 类型检查**
+- [x] **Step 4: 跑绿 + 类型检查**
 
 Run: `cd frontend && npx vitest run src/tests/curve-editor.spec.ts && npx vue-tsc --noEmit`
 Expected: 全过、无类型错误
 
-- [ ] **Step 5: 提交**
+- [x] **Step 5: 提交**
 
 ```bash
 git add frontend/src/components/editor/CurveEditor.vue frontend/src/tests/curve-editor.spec.ts
@@ -1275,7 +1275,7 @@ git commit -m "feat(editor): CurveEditor 四通道 SVG 拖点组件"
 - Consumes：Task 1 `buildCurveSetLut/identityCurveLut`、Task 4 `curves/resetChannel/resetCurves`、Task 5 CurveEditor 三事件。
 - AdjustRenderer API 不变（setCurve 已在 3A 落地）。
 
-- [ ] **Step 1: 先改视图测试跑红**
+- [x] **Step 1: 先改视图测试跑红**
 
 1. 在 `frontend/src/tests/filter-preview-view.spec.ts` 的 MockRenderer 类内补一个 mock（与 setAdjustments 同级）：
 
@@ -1386,12 +1386,12 @@ git commit -m "feat(editor): CurveEditor 四通道 SVG 拖点组件"
   })
 ```
 
-- [ ] **Step 2: 跑红**
+- [x] **Step 2: 跑红**
 
 Run: `cd frontend && npx vitest run src/tests/filter-preview-view.spec.ts`
 Expected: FAIL（CurveEditor 未挂载/setCurve mock 未被调用）
 
-- [ ] **Step 3: FilterPreviewView 模板接线**
+- [x] **Step 3: FilterPreviewView 模板接线**
 
 在 `frontend/src/views/FilterPreviewView.vue` 模板中 AdjustPanel 之后挂载 CurveEditor（同一 `v-else` 块内）：
 
@@ -1411,7 +1411,7 @@ Expected: FAIL（CurveEditor 未挂载/setCurve mock 未被调用）
             />
 ```
 
-- [ ] **Step 4: script 接线**
+- [x] **Step 4: script 接线**
 
 1. import 区追加：
 
@@ -1496,12 +1496,12 @@ function holdEnd() {
 }
 ```
 
-- [ ] **Step 5: 跑绿 + 类型检查**
+- [x] **Step 5: 跑绿 + 类型检查**
 
 Run: `cd frontend && npx vitest run src/tests/filter-preview-view.spec.ts && npx vue-tsc --noEmit`
 Expected: 全过、无类型错误
 
-- [ ] **Step 6: 提交**
+- [x] **Step 6: 提交**
 
 ```bash
 git add frontend/src/views/FilterPreviewView.vue frontend/src/tests/filter-preview-view.spec.ts
@@ -1514,12 +1514,12 @@ git commit -m "feat(editor): 曲线编辑器接线（commit 上传/全部复位/
 
 **Files:** 无新增（仅验证）
 
-- [ ] **Step 1: 前端全量 + 类型检查**
+- [x] **Step 1: 前端全量 + 类型检查**
 
 Run: `cd frontend && npx vitest run && npx vue-tsc --noEmit`
 Expected: 全文件全绿（649 基线 + 本阶段新增用例）、vue-tsc 0。
 
-- [ ] **Step 2: 人工核对恒等链（写进最终报告）**
+- [x] **Step 2: 人工核对恒等链（写进最终报告）**
 
 逐项确认：
 1. `createDefaultCurveSet()` 烘焙与 `identityCurveLut()` 字节相等（Task 1 断言），渲染器构造上传的恒等 LUT 在新 alpha=i 契约下仍使两级 curveStage 透传（`tex(x)=x` 嵌套恒等，Task 2 断言）。
@@ -1528,7 +1528,7 @@ Expected: 全文件全绿（649 基线 + 本阶段新增用例）、vue-tsc 0。
 4. 3A 全部既有测试在 RGBA 契约变更后仍绿（Task 1/2 迁移点覆盖：adjustment-curve、adjustments-color、adjustments-shader、adjust-renderer）。
 5. AdjustRenderer API 与纹理生命周期零改动，setCurve 尺寸校验/dispose 测试不受影响。
 
-- [ ] **Step 3: Commit（若有仅文档收尾）**
+- [x] **Step 3: Commit（若有仅文档收尾）**
 
 无代码改动则跳过；若过程中产生计划/spec 同步，使用：
 
