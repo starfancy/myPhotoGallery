@@ -6,7 +6,7 @@
  * imageSizeChange、loadComplete、loadError、change 事件，断言：
  *   - 显示尺寸未超缩略图像素：不换图
  *   - 超过阈值：content reload 原图，完成后旧缩略图被移除
- *   - RAW：originalSrc=null，放大也不换
+ *   - RAW：originalSrc 指向 /api/image/{id}/render，放大换后端渲染全尺寸图
  *   - “查看原图”按钮：zoomTo(1) / 再次点击回到 fit
  *   - 缩略图完成后空闲预取；大文件 / saveData / 3g 网络不预取
  *   - 切图中止进行中的预取
@@ -196,8 +196,8 @@ describe("ImageLightbox — 放大换原图", () => {
     expect(jpg.thumbW).toBe(1600)
     expect(jpg.thumbH).toBe(1200)
     expect(jpg.originalSrc).toBe("/api/image/1")
-    // RAW 无原图 URL
-    expect(inst.opts.dataSource[1].originalSrc).toBeNull()
+    // RAW 走后端全尺寸渲染端点（浏览器无法解码 ORF 原字节）
+    expect(inst.opts.dataSource[1].originalSrc).toBe("/api/image/3/render")
   })
 
   it("显示尺寸未超缩略图像素时不换图", async () => {
@@ -256,11 +256,17 @@ describe("ImageLightbox — 放大换原图", () => {
     expect(slide.data.src).toBe("/api/image/1")
   })
 
-  it("RAW 放大也不换图", async () => {
+  it("RAW 放大时 reload 后端渲染的全尺寸图，失败回退缩略图", async () => {
     const { inst } = await mountLightbox([RAW])
     const { slide } = makeSlide(inst)
     inst.dispatch("imageSizeChange", { slide, width: 1700, height: 1275 })
-    expect(slide.content.load).not.toHaveBeenCalled()
+    expect(slide.content.load).toHaveBeenCalledWith(false, true)
+    expect(slide.data.src).toBe("/api/image/3/render")
+    expect(slide.data.originalLoading).toBe(true)
+
+    // 渲染端点失败时走统一 loadError 路径：回到 1600 缩略图
+    inst.dispatch("loadError", { slide })
+    expect(slide.data.originalLoading).toBe(false)
     expect(slide.data.src).toBe(slide.data.thumbSrc)
   })
 
@@ -289,6 +295,30 @@ describe("ImageLightbox — 放大换原图", () => {
     slide.currZoomLevel = 1
     btn.onClick!()
     expect(inst.zoomTo).toHaveBeenLastCalledWith(0.3)
+  })
+
+  it("「新标签页打开原图」按格式分流：JPG 原图、RAW 渲染图", async () => {
+    const openSpy = vi.fn()
+    vi.stubGlobal("open", openSpy)
+    const { inst } = await mountLightbox([JPG, RAW])
+    const btn = findRegistered(inst, "original-image-newtab")!
+
+    inst.currIndex = 0
+    inst.currSlide = makeSlide(inst, 0).slide
+    btn.onClick!()
+    expect(openSpy).toHaveBeenLastCalledWith("/api/image/1", "_blank", "noopener")
+
+    inst.currIndex = 1
+    inst.currSlide = makeSlide(inst, 1).slide
+    btn.onClick!()
+    expect(openSpy).toHaveBeenLastCalledWith("/api/image/3/render", "_blank", "noopener")
+    vi.unstubAllGlobals()
+    // unstubAllGlobals 会同时清掉 beforeAll 的存根，需重新注册，否则后续预取测试失效
+    vi.stubGlobal("ResizeObserver", class {
+      observe() {} unobserve() {} disconnect() {}
+    })
+    vi.stubGlobal("requestIdleCallback", (cb: () => void) => { cb(); return 1 })
+    vi.stubGlobal("cancelIdleCallback", () => {})
   })
 })
 

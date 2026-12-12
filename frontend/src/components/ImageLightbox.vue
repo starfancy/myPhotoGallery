@@ -641,7 +641,13 @@ function open() {
       thumbSrc,
       thumbW: Math.round(w * thumbScale),
       thumbH: Math.round(h * thumbScale),
-      originalSrc: DISPLAYABLE_ORIGINAL_RE.test(it.filename) ? `/api/image/${it.id}` : null,
+      // RAW 原字节浏览器无法解码，走后端全尺寸渲染端点；
+      // 普通可显示格式维持原字节端点；HEIC 等仍为 null
+      originalSrc: it.is_raw
+        ? `/api/image/${it.id}/render`
+        : DISPLAYABLE_ORIGINAL_RE.test(it.filename)
+          ? `/api/image/${it.id}`
+          : null,
       sizeBytes: it.size_bytes,
       originalLoading: false,
       originalLoaded: false,
@@ -830,8 +836,12 @@ function open() {
         <line x1="10" y1="14" x2="21" y2="3" />
       </svg>`,
       onClick: () => {
-        const id = pswp!.currSlide?.data?.image_id
-        if (id) window.open(`/api/image/${id}`, "_blank", "noopener")
+        const it = pswp ? props.items[pswp.currIndex] : undefined
+        if (!it) return
+        const url = it.is_raw
+          ? `/api/image/${it.id}/render`
+          : `/api/image/${it.id}`
+        window.open(url, "_blank", "noopener")
       },
     })
     // EXIF 面板按钮
