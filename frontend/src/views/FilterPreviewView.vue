@@ -468,8 +468,10 @@ async function switchToFull(): Promise<void> {
   try {
     // fetch 字节 → object URL 解码：同时保留字节供全尺寸导出复用，不重复请求
     const res = await fetch(fullSizeImageUrl(imageId, isRaw))
+    if (cancelled) return
     if (!res.ok) throw new Error(`fetch failed: ${res.status}`)
     const bytes = await res.arrayBuffer()
+    if (cancelled) return
     const objectUrl = URL.createObjectURL(new Blob([bytes]))
     let img: HTMLImageElement
     try {
@@ -477,6 +479,7 @@ async function switchToFull(): Promise<void> {
     } finally {
       URL.revokeObjectURL(objectUrl)
     }
+    if (cancelled) return
     if (
       img.width * img.height > MP_GUARD &&
       !window.confirm(
@@ -493,7 +496,8 @@ async function switchToFull(): Promise<void> {
     panX.value = 0
     panY.value = 0
   } catch (err) {
-    window.alert("全尺寸图片加载失败")
+    // 卸载后挂起回调落到 catch（渲染器已置空）：不再弹伪造的失败提示
+    if (!cancelled) window.alert("全尺寸图片加载失败")
     console.warn(err)
   } finally {
     tierLoading.value = false
@@ -512,6 +516,8 @@ async function switchToFit(): Promise<void> {
   previewTier.value = "fit"
   panX.value = 0
   panY.value = 0
+  // 切档可能发生在拖拽手势未正常收尾时：复位平移标记，避免残留拖拽中状态
+  panning = false
 }
 
 function toggleTier(): void {
@@ -676,30 +682,36 @@ async function onDownloadOriginal() {
   downloadingOriginal.value = true
   try {
     let sourceBytes: ArrayBuffer
-    let sourceImage: HTMLImageElement
     // 已在 100% 档：直接复用档位加载时保留的字节与解码图，零重复请求
     if (previewTier.value === "full" && fullSizeImg.value && fullSizeBytes.value) {
-      sourceImage = fullSizeImg.value
       sourceBytes = fullSizeBytes.value
     } else {
       // RAW 走 /render 全尺寸 JPEG，普通可显示格式走 /api/image/{id} 原字节
       const res = await fetch(fullSizeImageUrl(imageId, isRaw))
+      if (cancelled) return
       if (!res.ok) throw new Error(`fetch failed: ${res.status}`)
       sourceBytes = await res.arrayBuffer()
+      if (cancelled) return
       const objectUrl = URL.createObjectURL(new Blob([sourceBytes]))
       try {
-        sourceImage = await loadImage(objectUrl)
+        // sourceImage 仅适屏档临时换纹理需要，作用域收进本分支
+        const sourceImage = await loadImage(objectUrl)
+        if (cancelled) return
         // 临时把主 canvas 切到原图尺寸，套用当前 LUT + 调色 + mix
         renderer.setImage(sourceImage)
       } finally {
         URL.revokeObjectURL(objectUrl)
       }
     }
+    if (cancelled) return
     renderer.render(currentMix)
     const outBlob = await renderer.exportJpeg(0.95)
+    if (cancelled) return
+    const canvasBytes = await outBlob.arrayBuffer()
+    if (cancelled) return
     // 原图字节在手：导出时保留原图 EXIF（无 EXIF 的格式 injectExif 会自动原样返回）
     const merged = new Blob(
-      [injectExif(new Uint8Array(sourceBytes), new Uint8Array(await outBlob.arrayBuffer()))],
+      [injectExif(new Uint8Array(sourceBytes), new Uint8Array(canvasBytes))],
       { type: "image/jpeg" },
     )
     triggerDownload(merged, `${activeId.value ?? "original"}-full`)
@@ -710,7 +722,8 @@ async function onDownloadOriginal() {
     }
   } catch (err) {
     console.warn("original download failed", err)
-    window.alert("原尺寸下载失败")
+    // 卸载后挂起回调落到 catch（渲染器已置空）：不再弹伪造的失败提示
+    if (!cancelled) window.alert("原尺寸下载失败")
   } finally {
     downloadingOriginal.value = false
   }

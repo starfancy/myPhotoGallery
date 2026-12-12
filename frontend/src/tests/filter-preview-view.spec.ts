@@ -153,6 +153,18 @@ function stubUrl() {
   })
 }
 
+// jsdom 24 的 Blob 未实现 arrayBuffer()：导出链路 await outBlob.arrayBuffer() 需要。
+// 仅在缺失时安装且幂等，与 filter-preview-local.spec 的 beforeEach 同口径，无需还原。
+function stubBlobArrayBuffer() {
+  if (!Blob.prototype.arrayBuffer) {
+    Object.defineProperty(Blob.prototype, "arrayBuffer", {
+      value: vi.fn(async () => new ArrayBuffer(0)),
+      configurable: true,
+      writable: true,
+    })
+  }
+}
+
 describe("FilterPreviewView", () => {
   beforeAll(() => {
     // jsdom 未实现 toDataURL，视图在小样循环里会调一次；给个桩避免 stderr 噪音
@@ -703,6 +715,109 @@ describe("FilterPreviewView", () => {
     await w.get('[data-test="preview-tier"]').trigger("click")
     await flushPromises()
     expect(fetchFn.mock.calls.some((c) => String(c[0]).endsWith("/render"))).toBe(true)
+    vi.unstubAllGlobals()
+  })
+
+  // 剔掉 /api/luts 与 /cube 的 LUT 流量，只统计图片源 fetch
+  function imageFetchUrls(fetchFn: ReturnType<typeof lutsAwareFetch>): string[] {
+    return fetchFn.mock.calls
+      .map((c) => String(c[0]))
+      .filter((u) => !u.includes("/api/luts") && !u.includes("/cube"))
+  }
+
+  it("100% 档导出复用已加载源，不产生新的图片 fetch", async () => {
+    // 永久回归：复用分支一度被实现者删掉，导出会对全尺寸源再发一次请求
+    stubLandscapeImage()
+    stubUrl()
+    stubBlobArrayBuffer()
+    const fetchFn = lutsAwareFetch()
+    vi.stubGlobal("fetch", fetchFn)
+    const w = mount(FilterPreviewView)
+    await flushPromises()
+    const r = instances()[0]
+
+    // 进 100% 档：全尺寸字节与解码图被缓存
+    await w.get('[data-test="preview-tier"]').trigger("click")
+    await flushPromises()
+    const before = imageFetchUrls(fetchFn)
+    expect(before).toEqual(["/api/image/1"])
+
+    const dl = w.findAll("button").find((b) => b.text().includes("原尺寸"))!
+    expect(dl.attributes("disabled")).toBeUndefined()
+    await dl.trigger("click")
+    await flushPromises()
+
+    // 复用分支：图片 fetch 的次数与 URL 快照完全一致（零新增），导出质量 0.95
+    expect(imageFetchUrls(fetchFn)).toEqual(before)
+    expect(r.exportJpeg).toHaveBeenCalledWith(0.95)
+    vi.unstubAllGlobals()
+  })
+
+  it("适屏档 RAW 原尺寸导出走 /render，完成后 setImage 恢复 1600 纹理", async () => {
+    mockRoute.query.raw = "1" // afterEach 统一 delete
+    stubLandscapeImage()
+    stubUrl()
+    stubBlobArrayBuffer()
+    const fetchFn = lutsAwareFetch()
+    vi.stubGlobal("fetch", fetchFn)
+    const w = mount(FilterPreviewView)
+    await flushPromises()
+    const r = instances()[0]
+    expect(r.setImage).toHaveBeenCalledTimes(1) // 挂载时的 1600 缩略图
+
+    const dl = w.findAll("button").find((b) => b.text().includes("原尺寸"))!
+    await dl.trigger("click")
+    await flushPromises()
+
+    expect(fetchFn.mock.calls.some((c) => String(c[0]).endsWith("/render"))).toBe(true)
+    // 适屏档：临时 setImage(全尺寸源) + 导出后 setImage(lastImg) 恢复，共 3 次
+    expect(r.setImage).toHaveBeenCalledTimes(3)
+    expect(r.exportJpeg).toHaveBeenCalledWith(0.95)
+    vi.unstubAllGlobals()
+  })
+
+  it("适屏档非 RAW 原尺寸导出走 /api/image/{id}，不碰 /render", async () => {
+    stubLandscapeImage()
+    stubUrl()
+    stubBlobArrayBuffer()
+    const fetchFn = lutsAwareFetch()
+    vi.stubGlobal("fetch", fetchFn)
+    const w = mount(FilterPreviewView)
+    await flushPromises()
+
+    const dl = w.findAll("button").find((b) => b.text().includes("原尺寸"))!
+    await dl.trigger("click")
+    await flushPromises()
+
+    const urls = imageFetchUrls(fetchFn)
+    expect(urls).toContain("/api/image/1")
+    expect(urls.some((u) => u.endsWith("/render"))).toBe(false)
+    vi.unstubAllGlobals()
+  })
+
+  it("100% 档加载途中卸载：短路挂起回调，不碰已释放渲染器、不弹失败 alert", async () => {
+    stubLandscapeImage()
+    stubUrl()
+    vi.stubGlobal("fetch", lutsAwareFetch())
+    const alertSpy = vi.spyOn(window, "alert").mockImplementation(() => {})
+    // 守卫缺失时续跑会在 null 渲染器上抛 TypeError 并落进 catch 的 console.warn
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const w = mount(FilterPreviewView)
+    await flushPromises()
+    const r = instances()[0]
+    r.setImage.mockClear()
+
+    // 点击后立即卸载：fetch/解码的 await 链路尚未走完（Image 桩在微任务里才 onload）
+    await w.get('[data-test="preview-tier"]').trigger("click")
+    w.unmount()
+    await flushPromises()
+    await flushPromises()
+
+    expect(alertSpy).not.toHaveBeenCalled()
+    expect(warnSpy).not.toHaveBeenCalled()
+    expect(r.setImage).not.toHaveBeenCalled() // 卸载后不再换已释放渲染器的纹理
+    alertSpy.mockRestore()
+    warnSpy.mockRestore()
     vi.unstubAllGlobals()
   })
 })
