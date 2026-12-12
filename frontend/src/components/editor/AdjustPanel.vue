@@ -1,0 +1,104 @@
+<template>
+  <div class="adjust-panel">
+    <div class="adjust-panel-head">
+      <span>调整</span>
+      <button
+        type="button"
+        class="adjust-reset-all"
+        data-test="reset-all"
+        :disabled="!isDirty"
+        @click="$emit('reset-all')"
+      >
+        全部复位
+      </button>
+    </div>
+
+    <section v-for="g in ADJUSTMENT_GROUPS" :key="g.key" class="adjust-group">
+      <header class="adjust-group-head">
+        <span>{{ g.label }}</span>
+        <button
+          type="button"
+          class="adjust-group-reset"
+          :data-group-reset="g.key"
+          @click="$emit('reset-group', g.key)"
+        >
+          复位本组
+        </button>
+      </header>
+
+      <label
+        v-for="f in g.fields"
+        :key="f"
+        class="adjust-row"
+        :data-field="f"
+      >
+        <span class="adjust-label">{{ FIELD_META[f].label }}</span>
+        <input
+          type="range"
+          :min="FIELD_META[f].min"
+          :max="FIELD_META[f].max"
+          :step="FIELD_META[f].step"
+          :value="modelValue[f]"
+          @input="onInput(f, ($event.target as HTMLInputElement).value)"
+          @dblclick="$emit('reset-field', f)"
+        />
+        <span class="adjust-value">{{ formatValue(modelValue[f]) }}</span>
+      </label>
+    </section>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed } from "vue"
+import { ADJUSTMENT_GROUPS, FIELD_META } from "../../lib/adjustments/groups"
+import {
+  ADJUSTMENT_FIELDS,
+  type AdjustmentField,
+  type AdjustmentParams,
+} from "../../lib/adjustments/types"
+
+const props = defineProps<{ modelValue: AdjustmentParams }>()
+const emit = defineEmits<{
+  (e: "update:modelValue", payload: { field: AdjustmentField; value: number }): void
+  (e: "reset-field", field: AdjustmentField): void
+  (e: "reset-group", key: "light" | "color"): void
+  (e: "reset-all"): void
+}>()
+
+const isDirty = computed(() => ADJUSTMENT_FIELDS.some((f) => props.modelValue[f] !== 0))
+
+function onInput(field: AdjustmentField, raw: string): void {
+  emit("update:modelValue", { field, value: Number(raw) })
+}
+
+function formatValue(v: number): string {
+  // 曝光保留两位小数，滑块量纲整数显示
+  return Number.isInteger(v) ? String(v) : v.toFixed(2)
+}
+</script>
+
+<style scoped>
+.adjust-panel {
+  display: flex; flex-direction: column; gap: 14px;
+  padding: 10px 12px; color: #eee; font-size: 13px;
+}
+.adjust-panel-head,
+.adjust-group-head {
+  display: flex; align-items: center; justify-content: space-between;
+  color: #ccc;
+}
+.adjust-reset-all,
+.adjust-group-reset {
+  background: transparent; border: 1px solid #555; color: #ccc;
+  border-radius: 4px; padding: 2px 8px; font-size: 12px; cursor: pointer;
+}
+.adjust-reset-all:disabled { opacity: 0.4; cursor: default; }
+.adjust-group { display: flex; flex-direction: column; gap: 8px; }
+.adjust-row {
+  display: grid; grid-template-columns: 72px 1fr 44px;
+  align-items: center; gap: 8px;
+}
+.adjust-label { color: #ddd; }
+.adjust-value { text-align: right; color: #999; font-variant-numeric: tabular-nums; }
+input[type="range"] { width: 100%; }
+</style>
