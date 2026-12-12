@@ -131,12 +131,15 @@ vec3 dehazeStage(vec3 c) {
   return c;
 }
 
-// 阶段 9：主色调曲线，1D LUT 逐通道采样；纹理 CLAMP_TO_EDGE，越界安全
+// 阶段 9：色调曲线两级采样——先主曲线(.a)后通道曲线(.r/.g/.b)；纹理 CLAMP_TO_EDGE，越界安全
 vec3 curveStage(vec3 c) {
+  float mr = texture(u_curve, vec2(c.r, 0.5)).a;
+  float mg = texture(u_curve, vec2(c.g, 0.5)).a;
+  float mb = texture(u_curve, vec2(c.b, 0.5)).a;
   return vec3(
-    texture(u_curve, vec2(c.r, 0.5)).r,
-    texture(u_curve, vec2(c.g, 0.5)).g,
-    texture(u_curve, vec2(c.b, 0.5)).b
+    texture(u_curve, vec2(mr, 0.5)).r,
+    texture(u_curve, vec2(mg, 0.5)).g,
+    texture(u_curve, vec2(mb, 0.5)).b
   );
 }
 

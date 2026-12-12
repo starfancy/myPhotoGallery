@@ -54,6 +54,22 @@ describe("adjustment shader chunks", () => {
     expect(vignette).toBeLessThan(grain)
   })
 
+  it("curveStage samples master (.a) before per-channel (.r/.g/.b) with six lookups", () => {
+    const masterR = frag.indexOf("texture(u_curve, vec2(c.r, 0.5)).a")
+    const masterG = frag.indexOf("texture(u_curve, vec2(c.g, 0.5)).a")
+    const masterB = frag.indexOf("texture(u_curve, vec2(c.b, 0.5)).a")
+    const chanR = frag.indexOf("texture(u_curve, vec2(mr, 0.5)).r")
+    const chanG = frag.indexOf("texture(u_curve, vec2(mg, 0.5)).g")
+    const chanB = frag.indexOf("texture(u_curve, vec2(mb, 0.5)).b")
+    expect(masterR).toBeGreaterThan(-1)
+    expect(masterG).toBeGreaterThan(-1)
+    expect(masterB).toBeGreaterThan(-1)
+    expect(chanR).toBeGreaterThan(masterR)
+    expect(chanG).toBeGreaterThan(masterG)
+    expect(chanB).toBeGreaterThan(masterB)
+    expect(frag.match(/texture\(u_curve/g)).toHaveLength(6)
+  })
+
   it("keeps the LUT sampling + mix contract identical to LutRenderer", () => {
     expect(frag).toContain("uniform sampler3D u_lut;")
     expect(frag).toContain("uniform float u_mix;")

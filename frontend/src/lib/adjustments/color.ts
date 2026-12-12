@@ -149,15 +149,31 @@ export function applyDehaze(rgb: Rgb, dehaze: number): Rgb {
   return [l + (out[0] - l) * sk, l + (out[1] - l) * sk, l + (out[2] - l) * sk]
 }
 
-/** 在 256 级 RGBA 1D LUT 上查红通道（三通道灰度相等），输入输出均 0..1。 */
-export function evalCurveLut(lut: Uint8ClampedArray, x: number): number {
+/** 在 RGBA 打包的 256 级 1D LUT 上查指定通道（0=r,1=g,2=b,3=a），输入输出均 0..1。 */
+export function evalCurveLutChannel(
+  lut: Uint8ClampedArray,
+  channel: 0 | 1 | 2 | 3,
+  x: number,
+): number {
   const cx = Math.min(1, Math.max(0, x))
   const f = cx * 255
   const i = Math.min(255, Math.floor(f))
   const frac = f - i
-  const a = lut[i * 4]
-  const b = lut[Math.min(255, i + 1) * 4]
+  const a = lut[i * 4 + channel]
+  const b = lut[Math.min(255, i + 1) * 4 + channel]
   return (a + (b - a) * frac) / 255
+}
+
+/** 两级曲线：先主曲线(a)再各通道(r/g/b)，与 GLSL curveStage 同构。 */
+export function applyCurveSet(lut: Uint8ClampedArray, rgb: Rgb): Rgb {
+  const mr = evalCurveLutChannel(lut, 3, rgb[0])
+  const mg = evalCurveLutChannel(lut, 3, rgb[1])
+  const mb = evalCurveLutChannel(lut, 3, rgb[2])
+  return [
+    evalCurveLutChannel(lut, 0, mr),
+    evalCurveLutChannel(lut, 1, mg),
+    evalCurveLutChannel(lut, 2, mb),
+  ]
 }
 
 /** 晕影：以画面中心为圆心的径向压暗（amount 为负时变亮）。 */

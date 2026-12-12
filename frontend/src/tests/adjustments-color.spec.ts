@@ -9,9 +9,10 @@ import {
   VIGNETTE_MID_BASE,
   ZONE_STRENGTH,
   applyAdjustments,
+  applyCurveSet,
   applyDehaze,
   applyVignette,
-  evalCurveLut,
+  evalCurveLutChannel,
   grainDelta,
   grainHash21,
   luma,
@@ -155,18 +156,43 @@ describe("dehaze reference math", () => {
   })
 })
 
-describe("curve LUT lookup", () => {
-  it("identity LUT maps x to x", () => {
+describe("packed curve LUT lookup", () => {
+  it("identity LUT maps x to x on every channel", () => {
     const lut = identityCurveLut()
-    expect(evalCurveLut(lut, 0)).toBeCloseTo(0, 6)
-    expect(evalCurveLut(lut, 0.5)).toBeCloseTo(0.5, 1)
-    expect(evalCurveLut(lut, 1)).toBeCloseTo(1, 6)
+    for (const ch of [0, 1, 2, 3] as const) {
+      expect(evalCurveLutChannel(lut, ch, 0)).toBeCloseTo(0, 6)
+      expect(evalCurveLutChannel(lut, ch, 0.5)).toBeCloseTo(0.5, 1)
+      expect(evalCurveLutChannel(lut, ch, 1)).toBeCloseTo(1, 6)
+    }
   })
 
-  it("clamps out-of-range x", () => {
+  it("clamps out-of-range x on every channel", () => {
     const lut = identityCurveLut()
-    expect(evalCurveLut(lut, -1)).toBe(0)
-    expect(evalCurveLut(lut, 2)).toBeCloseTo(1, 6)
+    expect(evalCurveLutChannel(lut, 3, -1)).toBe(0)
+    expect(evalCurveLutChannel(lut, 0, 2)).toBeCloseTo(1, 6)
+  })
+
+  it("applyCurveSet is identity under the identity LUT", () => {
+    const lut = identityCurveLut()
+    const out = applyCurveSet(lut, [0.2, 0.5, 0.8])
+    expect(out[0]).toBeCloseTo(0.2, 6)
+    expect(out[1]).toBeCloseTo(0.5, 6)
+    expect(out[2]).toBeCloseTo(0.8, 6)
+  })
+
+  it("applyCurveSet runs master (alpha) before channel (rgb) lookup", () => {
+    // 主曲线把任意输入压到 0.5；rgb 通道保持恒等 → 输出三通道均约 0.5
+    const lut = new Uint8ClampedArray(256 * 4)
+    for (let i = 0; i < 256; i++) {
+      lut[i * 4] = i
+      lut[i * 4 + 1] = i
+      lut[i * 4 + 2] = i
+      lut[i * 4 + 3] = 128
+    }
+    const out = applyCurveSet(lut, [0.2, 0.5, 0.9])
+    expect(out[0]).toBeCloseTo(0.5, 1)
+    expect(out[1]).toBeCloseTo(0.5, 1)
+    expect(out[2]).toBeCloseTo(0.5, 1)
   })
 })
 
