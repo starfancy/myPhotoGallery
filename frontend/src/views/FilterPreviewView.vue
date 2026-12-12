@@ -67,6 +67,12 @@
               @reset-group="onResetGroup"
               @reset-all="onResetAll"
             />
+            <CurveEditor
+              :curves="curves"
+              @update:curves="onCurvesUpdate"
+              @commit="onCurveCommit"
+              @reset-channel="onResetChannel"
+            />
           </template>
         </div>
       </aside>
@@ -205,7 +211,14 @@ import { LutRenderer } from "../lib/lutRenderer"
 import { AdjustRenderer } from "../lib/adjustments/adjustRenderer"
 import { useAdjustments } from "../lib/adjustments/useAdjustments"
 import AdjustPanel from "../components/editor/AdjustPanel.vue"
+import CurveEditor from "../components/editor/CurveEditor.vue"
 import HistogramPanel from "../components/editor/HistogramPanel.vue"
+import {
+  buildCurveSetLut,
+  identityCurveLut,
+  type CurveChannel,
+  type CurveSet,
+} from "../lib/adjustments/curve"
 import { readHistogramFromGl } from "../lib/adjustments/histogramBridge"
 import {
   DEFAULT_PARAMS,
@@ -254,10 +267,12 @@ const downloadingOriginal = ref(false)
 const sideTab = ref<"lut" | "adjust">("lut")
 const {
   params: adjustParams,
+  curves,
   scheduleRender,
   resetField,
   resetGroup,
   resetAll: resetAdjustments,
+  resetChannel,
 } = useAdjustments()
 const histogram = ref<Histogram | null>(null)
 let histogramTimer: number | null = null
@@ -635,20 +650,44 @@ function onResetGroup(key: AdjustmentGroupDef["key"]): void {
 }
 function onResetAll(): void {
   resetAdjustments()
+  renderer?.setCurve(identityCurveLut())
   applyAdjustments()
+}
+
+function onCurvesUpdate(next: CurveSet): void {
+  curves.value = next
+}
+
+/** 曲线事件落地：烘焙打包 LUT → 上传 → 重渲 → 尾随直方图。 */
+function uploadCurves(): void {
+  if (disposed || !renderer) return
+  renderer.setCurve(buildCurveSetLut(curves.value))
+  renderer.render(currentMix)
+  scheduleHistogram()
+}
+
+function onCurveCommit(): void {
+  uploadCurves()
+}
+
+function onResetChannel(ch: CurveChannel): void {
+  resetChannel(ch)
+  uploadCurves()
 }
 
 function holdStart() {
   if (!renderer) return
   heldMix = currentMix
   heldParams.value = { ...adjustParams.value }
-  // 同时绕过调色（恒等参数 DEFAULT_PARAMS）与 LUT（mix=0），展示未加工原图
+  // 同时绕过曲线（恒等 LUT）、调色（恒等参数）与 LUT（mix=0），展示未加工原图
+  renderer.setCurve(identityCurveLut())
   renderer.setAdjustments({ ...DEFAULT_PARAMS })
   renderer.render(0)
 }
 function holdEnd() {
   if (heldMix === null || !renderer) return
-  // 完整恢复按住前的调色参数与 LUT 强度
+  // 完整恢复按住前的曲线、调色参数与 LUT 强度
+  renderer.setCurve(buildCurveSetLut(curves.value))
   renderer.setAdjustments(heldParams.value)
   renderer.render(heldMix)
   heldMix = null

@@ -27,6 +27,7 @@ vi.mock("../lib/adjustments/adjustRenderer", () => {
     setViewport = vi.fn()
     loadLut = vi.fn()
     setAdjustments = vi.fn()
+    setCurve = vi.fn()
     readFrameRGBA = vi.fn(() => new Uint8ClampedArray(2 * 2 * 4))
     render = vi.fn()
     exportJpeg = vi.fn(async () => new Blob(["x"], { type: "image/jpeg" }))
@@ -956,5 +957,104 @@ describe("FilterPreviewView", () => {
 
     alertSpy.mockRestore()
     vi.unstubAllGlobals()
+  })
+
+  it("曲线 commit 经 setCurve 上传打包 LUT 并重新渲染", async () => {
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      cb(0); return 1
+    })
+    const w = mount(FilterPreviewView)
+    await flushPromises()
+    await w.findAll('[data-test="side-tab"]')[1].trigger("click")
+    await flushPromises()
+    const editor = w.findComponent({ name: "CurveEditor" })
+    expect(editor.exists()).toBe(true)
+    editor.vm.$emit("commit")
+    await flushPromises()
+    const r = instances()[0]
+    expect(r.setCurve).toHaveBeenCalledTimes(1)
+    const lut = r.setCurve.mock.calls[0][0] as Uint8ClampedArray
+    expect(lut).toHaveLength(256 * 4)
+    expect(r.render).toHaveBeenCalled()
+    vi.unstubAllGlobals()
+  })
+
+  it("全部复位重传恒等 LUT（alpha 亦为恒等）", async () => {
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      cb(0); return 1
+    })
+    const w = mount(FilterPreviewView)
+    await flushPromises()
+    await w.findAll('[data-test="side-tab"]')[1].trigger("click")
+    await flushPromises()
+    const exposure = w.findComponent({ name: "AdjustPanel" }).findAll('input[type="range"]')[0]
+    await exposure.setValue("1")
+    await flushPromises()
+    await w.get('[data-test="reset-all"]').trigger("click")
+    await flushPromises()
+    const r = instances()[0]
+    const lut = r.setCurve.mock.calls.at(-1)![0] as Uint8ClampedArray
+    expect(lut[128 * 4 + 3]).toBe(128) // 恒等 LUT 的 alpha=i
+    vi.unstubAllGlobals()
+  })
+
+  it("按住看原图期间绕过曲线：hold 传恒等 LUT，松开恢复烘焙 LUT", async () => {
+    vi.stubGlobal("Image", class {
+      onload: (() => void) | null = null
+      set src(_url: string) {
+        queueMicrotask(() => {
+          ;(this as unknown as { width: number }).width = 1600
+          ;(this as unknown as { height: number }).height = 1000
+          this.onload?.()
+        })
+      }
+    })
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url === "/api/luts") {
+          return {
+            ok: true,
+            json: async (): Promise<unknown> => [
+              { group: "synthetic", items: [{ slug: "warm", label: "暖色调", sort_order: 0 }] },
+            ],
+          }
+        }
+        if (url.includes("/cube")) {
+          return { ok: true, text: async (): Promise<string> => "LUT_3D_SIZE 1\n0.1 0.2 0.3" }
+        }
+        return { ok: false, status: 404, text: async () => "", json: async () => ({}) }
+      }),
+    )
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      cb(0); return 1
+    })
+    try {
+      const w = mount(FilterPreviewView)
+      await flushPromises()
+      await w.findAll('[data-test="side-tab"]')[1].trigger("click")
+      await flushPromises()
+      // 改一条非默认曲线并 commit
+      const editor = w.findComponent({ name: "CurveEditor" })
+      const { createDefaultCurveSet } = await import("../lib/adjustments/curve")
+      const edited = createDefaultCurveSet()
+      edited.master = [{ x: 0, y: 0 }, { x: 1, y: 0.5 }]
+      editor.vm.$emit("update:curves", edited)
+      editor.vm.$emit("commit")
+      await flushPromises()
+      const r = instances()[0]
+      r.setCurve.mockClear()
+
+      const holdBtn = w.findAll("button").find((b) => b.text().includes("按住看原图"))!
+      await holdBtn.trigger("pointerdown")
+      const holdLut = r.setCurve.mock.calls[0][0] as Uint8ClampedArray
+      expect(holdLut[128 * 4 + 3]).toBe(128) // 恒等
+
+      await holdBtn.trigger("pointerup")
+      const restoreLut = r.setCurve.mock.calls.at(-1)![0] as Uint8ClampedArray
+      expect(restoreLut[255 * 4 + 3]).toBe(Math.round(0.5 * 255)) // 主曲线终点 y=0.5
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })
