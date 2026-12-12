@@ -63,16 +63,18 @@ def _extract_full_size_jpeg(raw) -> bytes | None:
         thumb = raw.extract_thumb()
     except Exception:
         return None
-    if thumb is None or getattr(thumb.format, "name", "") != "JPEG":
+    if thumb is None or getattr(getattr(thumb, "format", None), "name", "") != "JPEG":
         return None
     data = getattr(thumb, "data", None)
     if not data:
         return None
-    # 损坏的内嵌 JPEG 不能直通：verify 失败即回退 demosaic
+    # 损坏的内嵌 JPEG 不能直通：解码失败即回退 demosaic
     try:
         with PILImage.open(io.BytesIO(data)) as im:
             thumb_w, thumb_h = im.size
-            im.verify()
+            # verify() 对 JPEG 不做熵编码全量解码，头部完好的截断文件也会通过；
+            # load() 强制解码全部像素，才能拦住被截断的内嵌预览并回退 demosaic
+            im.load()
     except Exception:
         return None
     # 尺寸守卫：内嵌预览长边小于 RAW 输出长边时不是全尺寸，拒绝直通。

@@ -43,6 +43,7 @@ class _FakeRaw:
 
     def postprocess(self, **kwargs):
         assert kwargs["use_camera_wb"] is True
+        assert kwargs["no_auto_bright"] is False
         assert kwargs["output_bps"] == 8
         return self._post
 
@@ -153,6 +154,31 @@ def test_creates_missing_parent_directories(tmp_path, rawpy_patch):
     })()
     install(_FakeRaw(np.zeros((40, 60, 3), dtype=np.uint8), thumb=thumb))
 
+    out = tmp_path / "nested" / "deep" / "full.jpg"
+    render_full_jpeg(tmp_path / "a.orf", out)
+    assert out.exists()
+
+
+def test_truncated_embedded_jpeg_falls_back_to_postprocess(tmp_path, rawpy_patch):
+    install, _, thumb_fmt = rawpy_patch
+    # 头部完好但截掉末尾 200 字节：open() 能过、load() 才报错
+    truncated = _jpeg_bytes((800, 600))[:-200]
+    thumb = type("Thumb", (), {"data": truncated, "format": thumb_fmt.JPEG})()
+    # 内嵌长边 800 == raw.sizes 长边 800：尺寸守卫放行，全靠 load() 拦截
+    install(_FakeRaw(np.zeros((600, 800, 3), dtype=np.uint8), thumb=thumb))
+
+    out = tmp_path / "full.jpg"
+    render_full_jpeg(tmp_path / "a.orf", out)
+
+    assert out.read_bytes() != truncated  # 没有直通坏图
+    with PILImage.open(out) as im:
+        im.load()  # 兜底产物必须是完整可解码的 JPEG
+        assert im.size == (800, 600)  # postprocess 数组尺寸
+
+
+def test_postprocess_branch_creates_missing_parent_directories(tmp_path, rawpy_patch):
+    install, _, _ = rawpy_patch
+    install(_FakeRaw(np.zeros((30, 45, 3), dtype=np.uint8), thumb_raises=True))
     out = tmp_path / "nested" / "deep" / "full.jpg"
     render_full_jpeg(tmp_path / "a.orf", out)
     assert out.exists()

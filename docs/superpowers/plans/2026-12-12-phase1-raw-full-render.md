@@ -104,6 +104,7 @@ class _FakeRaw:
 
     def postprocess(self, **kwargs):
         assert kwargs["use_camera_wb"] is True
+        assert kwargs["no_auto_bright"] is False
         assert kwargs["output_bps"] == 8
         return self._post
 
@@ -195,6 +196,23 @@ def test_corrupt_embedded_jpeg_falls_back_to_postprocess(tmp_path, rawpy_patch):
         assert im.size == (45, 30)
 
 
+def test_truncated_embedded_jpeg_falls_back_to_postprocess(tmp_path, rawpy_patch):
+    install, _, thumb_fmt = rawpy_patch
+    # 头部完好但截掉末尾 200 字节：open() 能过、load() 才报错
+    truncated = _jpeg_bytes((800, 600))[:-200]
+    thumb = type("Thumb", (), {"data": truncated, "format": thumb_fmt.JPEG})()
+    # 内嵌长边 800 == raw.sizes 长边 800：尺寸守卫放行，全靠 load() 拦截
+    install(_FakeRaw(np.zeros((600, 800, 3), dtype=np.uint8), thumb=thumb))
+
+    out = tmp_path / "full.jpg"
+    render_full_jpeg(tmp_path / "a.orf", out)
+
+    assert out.read_bytes() != truncated  # 没有直通坏图
+    with PILImage.open(out) as im:
+        im.load()  # 兜底产物必须是完整可解码的 JPEG
+        assert im.size == (800, 600)  # postprocess 数组尺寸
+
+
 def test_imread_failure_wrapped_as_decode_error(tmp_path, rawpy_patch):
     _install, install_module, _ = rawpy_patch
 
@@ -214,6 +232,14 @@ def test_creates_missing_parent_directories(tmp_path, rawpy_patch):
     })()
     install(_FakeRaw(np.zeros((40, 60, 3), dtype=np.uint8), thumb=thumb))
 
+    out = tmp_path / "nested" / "deep" / "full.jpg"
+    render_full_jpeg(tmp_path / "a.orf", out)
+    assert out.exists()
+
+
+def test_postprocess_branch_creates_missing_parent_directories(tmp_path, rawpy_patch):
+    install, _, _ = rawpy_patch
+    install(_FakeRaw(np.zeros((30, 45, 3), dtype=np.uint8), thumb_raises=True))
     out = tmp_path / "nested" / "deep" / "full.jpg"
     render_full_jpeg(tmp_path / "a.orf", out)
     assert out.exists()
@@ -294,16 +320,18 @@ def _extract_full_size_jpeg(raw) -> bytes | None:
         thumb = raw.extract_thumb()
     except Exception:
         return None
-    if thumb is None or getattr(thumb.format, "name", "") != "JPEG":
+    if thumb is None or getattr(getattr(thumb, "format", None), "name", "") != "JPEG":
         return None
     data = getattr(thumb, "data", None)
     if not data:
         return None
-    # 损坏的内嵌 JPEG 不能直通：verify 失败即回退 demosaic
+    # 损坏的内嵌 JPEG 不能直通：解码失败即回退 demosaic
     try:
         with PILImage.open(io.BytesIO(data)) as im:
             thumb_w, thumb_h = im.size
-            im.verify()
+            # verify() 对 JPEG 不做熵编码全量解码，头部完好的截断文件也会通过；
+            # load() 强制解码全部像素，才能拦住被截断的内嵌预览并回退 demosaic
+            im.load()
     except Exception:
         return None
     # 尺寸守卫：内嵌预览长边小于 RAW 输出长边时不是全尺寸，拒绝直通。
@@ -317,7 +345,7 @@ def _extract_full_size_jpeg(raw) -> bytes | None:
 - [ ] **Step 4: 跑测试确认通过**
 
 Run: `python -m pytest backend/tests/test_full_render.py -v`
-Expected: 7 个测试全 PASS
+Expected: 9 个测试全 PASS
 
 - [ ] **Step 5: Commit**
 
