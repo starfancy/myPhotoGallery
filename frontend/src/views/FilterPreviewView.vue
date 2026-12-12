@@ -124,7 +124,7 @@
           type="button"
           class="fp-tier-btn"
           data-test="preview-tier"
-          :disabled="tierLoading"
+          :disabled="tierLoading || downloadingOriginal"
           @click="toggleTier"
         >
           {{ tierLoading ? "加载中..." : previewTier === "fit" ? "100%" : "适屏" }}
@@ -462,7 +462,9 @@ const fullSizeSupported = computed(
 const MP_GUARD = 40_000_000
 
 async function switchToFull(): Promise<void> {
-  if (!renderer || tierLoading.value || previewTier.value === "full") return
+  // 导出编码（exportJpeg/toBlob）在途时禁止换纹理：setImage 会缩放 canvas 后备存储，
+  // 挂起的 toBlob 可能静默快照到空白/错误分辨率的帧
+  if (!renderer || tierLoading.value || downloadingOriginal.value || previewTier.value === "full") return
   if (imageId === null) return
   tierLoading.value = true
   try {
@@ -505,7 +507,8 @@ async function switchToFull(): Promise<void> {
 }
 
 async function switchToFit(): Promise<void> {
-  if (!renderer || previewTier.value === "fit") return
+  // 与 switchToFull 同守：导出在途时不得释放/替换渲染器纹理
+  if (!renderer || downloadingOriginal.value || previewTier.value === "fit") return
   // 释放全尺寸解码图（24MP RGBA ≈ 96MB+）与保留字节
   fullSizeImg.value = null
   fullSizeBytes.value = null
@@ -715,16 +718,18 @@ async function onDownloadOriginal() {
       { type: "image/jpeg" },
     )
     triggerDownload(merged, `${activeId.value ?? "original"}-full`)
-    // 适屏档临时换过纹理：恢复 1600 缩略图预览
-    if (previewTier.value === "fit" && lastImg) {
-      renderer.setImage(lastImg)
-      renderer.render(currentMix)
-    }
   } catch (err) {
     console.warn("original download failed", err)
     // 卸载后挂起回调落到 catch（渲染器已置空）：不再弹伪造的失败提示
     if (!cancelled) window.alert("原尺寸下载失败")
   } finally {
+    // 适屏档临时换过纹理：恢复 1600 缩略图预览。放在 finally 保证渲染/exportJpeg
+    // 抛错时也恢复，否则 canvas 会停在全尺寸源上而 UI 仍显示适屏；
+    // 100% 档必须保留全尺寸纹理，卸载后渲染器已置空，均跳过
+    if (!cancelled && renderer && previewTier.value === "fit" && lastImg) {
+      renderer.setImage(lastImg)
+      renderer.render(currentMix)
+    }
     downloadingOriginal.value = false
   }
 }

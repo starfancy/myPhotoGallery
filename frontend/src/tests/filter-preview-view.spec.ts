@@ -820,4 +820,80 @@ describe("FilterPreviewView", () => {
     warnSpy.mockRestore()
     vi.unstubAllGlobals()
   })
+
+  it("原尺寸导出编码期间锁定档位：按钮禁用，绕过 DOM 禁用点击也不换纹理、不发全尺寸请求", async () => {
+    stubLandscapeImage()
+    stubUrl()
+    stubBlobArrayBuffer()
+    const fetchFn = lutsAwareFetch()
+    vi.stubGlobal("fetch", fetchFn)
+    const w = mount(FilterPreviewView)
+    await flushPromises()
+    const r = instances()[0]
+
+    // exportJpeg 挂起：模拟真实浏览器 toBlob 0.5–1.5s 的编码窗口，让下载保持在途
+    let resolveBlob: (blob: Blob) => void
+    r.exportJpeg.mockImplementationOnce(
+      () =>
+        new Promise<Blob>((resolve) => {
+          resolveBlob = resolve
+        }),
+    )
+
+    const dl = w.findAll("button").find((b) => b.text().includes("原尺寸"))!
+    await dl.trigger("click")
+    // 不 await 下载本身：flush 到 exportJpeg 挂起点即停，downloadingOriginal 保持 true
+    await flushPromises()
+
+    // I-1 模板守卫：编码窗口内档位按钮禁用
+    const tier = w.get('[data-test="preview-tier"]')
+    expect(tier.attributes("disabled")).toBeDefined()
+    const setImageCount = r.setImage.mock.calls.length
+    const imageUrlsBefore = imageFetchUrls(fetchFn)
+
+    // VTU 对 disabled 元素的 trigger 是空操作（见「全部复位」用例注释），
+    // 手动摘掉 disabled 模拟绕过 DOM 的程序化点击，专测 toggleTier 链路上的 JS 重入守卫
+    tier.element.removeAttribute("disabled")
+    await tier.trigger("click")
+    await flushPromises()
+    expect(r.setImage).toHaveBeenCalledTimes(setImageCount)
+    expect(imageFetchUrls(fetchFn)).toEqual(imageUrlsBefore)
+
+    // 结束挂起并 flush：finally 复位 downloadingOriginal，档位按钮恢复可用
+    resolveBlob!(new Blob(["x"], { type: "image/jpeg" }))
+    await flushPromises()
+    expect(tier.attributes("disabled")).toBeUndefined()
+    vi.unstubAllGlobals()
+  })
+
+  it("适屏档原尺寸导出失败：alert 提示后 finally 仍恢复 1600 纹理", async () => {
+    stubLandscapeImage()
+    stubUrl()
+    stubBlobArrayBuffer()
+    const fetchFn = lutsAwareFetch()
+    vi.stubGlobal("fetch", fetchFn)
+    const alertSpy = vi.spyOn(window, "alert").mockImplementation(() => {})
+    const w = mount(FilterPreviewView)
+    await flushPromises()
+    const r = instances()[0]
+
+    // 挂载时首次 setImage 的参数即 lastImg（1600 缩略图），留存引用用于比对恢复
+    const mountImg = r.setImage.mock.calls[0][0]
+    // 仅拒绝一次：one-shot 随本渲染器实例丢弃，后续用例挂载拿到的仍是默认 resolve 实现
+    r.exportJpeg.mockRejectedValueOnce(new Error("toBlob failed"))
+
+    const dl = w.findAll("button").find((b) => b.text().includes("原尺寸"))!
+    await dl.trigger("click")
+    await flushPromises()
+
+    // catch 路径：用户可见失败提示（alert 已桩静避免噪音）
+    expect(alertSpy).toHaveBeenCalledWith("原尺寸下载失败")
+    // I-2：恢复挪进 finally，导出失败也执行——末次 setImage 必须拿回挂载时的 1600 图（同一引用）
+    expect(r.setImage.mock.calls.at(-1)![0]).toBe(mountImg)
+    // 挂载 1600 → 临时全尺寸纹理 → 恢复 1600，共 3 次
+    expect(r.setImage).toHaveBeenCalledTimes(3)
+
+    alertSpy.mockRestore()
+    vi.unstubAllGlobals()
+  })
 })
