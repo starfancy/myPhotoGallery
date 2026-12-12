@@ -555,7 +555,7 @@ def _render_thumb(source: str, size: int, out: Path, is_raw: bool) -> None:
 - [ ] **Step 4: 跑测试确认通过**
 
 Run: `python -m pytest backend/tests/test_thumbnails.py -v`
-Expected: 原有 8 个 + 新增 6 个全 PASS
+Expected: 原有 9 个 + 新增 6 个 = 15 个全 PASS（实施期核实既有测试实为 9 个，计划原稿「8 个」为计数笔误）
 
 - [ ] **Step 5: 回归成像相关测试**
 
@@ -599,19 +599,30 @@ async def _seed_raw(app, rid, filename="a.orf"):
     """直接插一行 is_raw=1 的 Image（含必填 Folder），返回 image_id。
 
     文件内容无所谓：路由测试 monkeypatch 掉 render_full_jpeg，不碰真实 rawpy。
+    根 Folder（relative_path=""）若已存在则复用：被 scanner 扫描过的 root 已建好
+    该行，重复插入会撞 folders(root_id, relative_path) 唯一约束（实施期修正）。
     """
+    from sqlalchemy import select as _s
     from myphoto.core.models import Folder, GalleryRoot, Image
 
     async with app.state.sessionmaker() as s:
         root = await s.get(GalleryRoot, rid)
         raw_path = Path(root.absolute_path) / filename
         raw_path.write_bytes(b"fake-raw-bytes")
-        folder = Folder(
-            root_id=rid, relative_path="", name="",
-            image_count=1, descendant_count=1,
-        )
-        s.add(folder)
-        await s.flush()
+        folder = (
+            await s.execute(
+                _s(Folder).where(
+                    Folder.root_id == rid, Folder.relative_path == "",
+                )
+            )
+        ).scalar_one_or_none()
+        if folder is None:
+            folder = Folder(
+                root_id=rid, relative_path="", name="",
+                image_count=1, descendant_count=1,
+            )
+            s.add(folder)
+            await s.flush()
         img = Image(
             root_id=rid,
             folder_id=folder.id,
@@ -729,6 +740,23 @@ def test_render_failure_returns_500(raw_env, monkeypatch):
     r = c.get(f"/api/image/{raw_id}/render")
     assert r.status_code == 500
     assert r.json()["error"]["code"] == "internal_error"
+
+
+def test_render_unauthorized_viewer_gets_404_even_for_non_raw(client_two_galleries):
+    """鉴权必须先于格式校验（终审修复）：无权 viewer 探测非 RAW 的 /render
+    也只能得到防枚举 404，而不是暴露 id 存在性的 400。"""
+    c, app, g1, _g2, _r1, r2, imgs = client_two_galleries
+    img_id_g2, _sha1 = imgs[r2]  # client_two_galleries 里的图是普通 JPG（非 RAW）
+
+    c.portal.call(_add_viewer_with_galleries, app, "vsec", "vpwsec", [g1])
+    c.post("/api/auth/logout")
+    assert c.post(
+        "/api/auth/login", json={"username": "vsec", "password": "vpwsec"},
+    ).status_code == 200
+
+    r = c.get(f"/api/image/{img_id_g2}/render")
+    assert r.status_code == 404
+    assert r.json()["error"]["code"] == "not_found"
 ```
 
 - [ ] **Step 2: 跑测试确认失败**
@@ -753,12 +781,13 @@ async def render_raw_image(
         img = await s.get(Image, image_id)
         if img is None:
             raise AppError("not_found", 404, "image not found")
+        root = await s.get(GalleryRoot, img.root_id)
+        # 鉴权必须先于格式校验：未授权 viewer 对任何 id 都只能拿到防枚举 404，
+        # 否则 400/404 差异会暴露图片存在性与格式（终审修复 5e8486d）
+        await check_gallery_access(s, _user, root.gallery_id)
         if not img.is_raw:
             # 前端只会对 is_raw 行调用；服务端仍强制校验，防止端点被滥用
             raise AppError("bad_request", 400, "render endpoint only supports RAW images")
-        root = await s.get(GalleryRoot, img.root_id)
-        # 与 get_image 同一条鉴权链：viewer 未授权时 check_gallery_access 抛 404
-        await check_gallery_access(s, _user, root.gallery_id)
     try:
         src = resolve_within_root(root.absolute_path, img.relative_path)
     except PathTraversalError:
@@ -785,7 +814,7 @@ async def render_raw_image(
 - [ ] **Step 4: 跑测试确认通过**
 
 Run: `python -m pytest backend/tests/test_routes_media.py -v`
-Expected: 原有 12 个 + 新增 6 个全 PASS
+Expected: 原有 12 个 + 新增 7 个 = 19 个全 PASS（第 7 个为终审修复波次补的鉴权顺序回归测试）
 
 - [ ] **Step 5: 后端全量回归**
 
@@ -880,6 +909,13 @@ git commit -m "feat(media): 新增 GET /api/image/{id}/render RAW 全尺寸渲�
     btn.onClick!()
     expect(openSpy).toHaveBeenLastCalledWith("/api/image/3/render", "_blank", "noopener")
     vi.unstubAllGlobals()
+    // 实施期修正：vitest 1.6.1 无单键还原，unstubAllGlobals 会同时清掉
+    // beforeAll 的三个全局桩，必须重注册，否则后续预取测试级联失败
+    vi.stubGlobal("ResizeObserver", class {
+      observe() {} unobserve() {} disconnect() {}
+    })
+    vi.stubGlobal("requestIdleCallback", (cb: () => void) => { cb(); return 1 })
+    vi.stubGlobal("cancelIdleCallback", () => {})
   })
 ```
 
