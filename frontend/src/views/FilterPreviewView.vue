@@ -33,7 +33,7 @@
             class="fp-side-tab"
             :class="{ active: sideTab === t.key }"
             data-test="side-tab"
-            @click="sideTab = t.key"
+            @click="selectSideTab(t.key)"
           >
             {{ t.label }}
           </button>
@@ -215,12 +215,10 @@ const downloadingOriginal = ref(false)
 const sideTab = ref<"lut" | "adjust">("lut")
 const {
   params: adjustParams,
-  dirty: adjustDirty,
   scheduleRender,
   resetField,
   resetGroup,
   resetAll: resetAdjustments,
-  replaceParams,
 } = useAdjustments()
 const histogram = ref<Histogram | null>(null)
 let histogramTimer: number | null = null
@@ -465,7 +463,8 @@ function scheduleHistogram(): void {
   // 150ms trailing：拖动期间最多约 7fps，独立 400 buffer 的设计在 2B 简化为
   // 主画布 readPixels（1600 边长，stride=8 采样，成本可控）
   histogramTimer = window.setTimeout(() => {
-    if (disposed || !renderer) return
+    // 到点前用户已切走 tab：放弃这次陈旧采样，不把旧帧写回已隐藏的面板
+    if (disposed || !renderer || sideTab.value !== "adjust") return
     // spec §10 降级：readPixels 失败时静默保留上一帧直方图，不炸主流程
     try {
       histogram.value = readHistogramFromGl(renderer, 8)
@@ -473,6 +472,13 @@ function scheduleHistogram(): void {
       console.warn("histogram update failed", err)
     }
   }, 150)
+}
+
+/** 侧栏 tab 切换：进调整 tab 立即排一次直方图采样，
+ *  避免首次进入或 v-if/v-else 重新挂载时面板空白（150ms trailing 仍在）。 */
+function selectSideTab(key: "lut" | "adjust"): void {
+  sideTab.value = key
+  if (key === "adjust") scheduleHistogram()
 }
 
 function onAdjustUpdate(payload: { field: AdjustmentField; value: number }): void {

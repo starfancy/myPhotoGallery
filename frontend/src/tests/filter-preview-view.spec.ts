@@ -471,4 +471,124 @@ describe("FilterPreviewView", () => {
     expect(Object.values(last).every((v) => v === 0)).toBe(true)
     vi.unstubAllGlobals()
   })
+
+  it("按住看原图：按下以全零参数与 render(0) 绕过调整和 LUT，松开恢复现场", async () => {
+    // 前序用例 finally 的 unstubAllGlobals 会清掉文件级 Image/fetch 桩，先补齐；
+    // rAF 同步化，让滑块调度的 applyAdjustments 当帧落盘
+    vi.stubGlobal("Image", class {
+      onload: (() => void) | null = null
+      set src(_url: string) {
+        queueMicrotask(() => {
+          ;(this as unknown as { width: number }).width = 1600
+          ;(this as unknown as { height: number }).height = 1000
+          this.onload?.()
+        })
+      }
+    })
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url === "/api/luts") {
+          return {
+            ok: true,
+            json: async (): Promise<unknown> => [
+              {
+                group: "synthetic",
+                items: [{ slug: "warm", label: "暖色调", sort_order: 0 }],
+              },
+            ],
+          }
+        }
+        if (url.includes("/cube")) {
+          return {
+            ok: true,
+            text: async (): Promise<string> => "LUT_3D_SIZE 1\n0.1 0.2 0.3",
+          }
+        }
+        return { ok: false, status: 404, text: async (): Promise<string> => "", json: async (): Promise<unknown> => ({}) }
+      }),
+    )
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      cb(0)
+      return 1
+    })
+    try {
+      const w = mount(FilterPreviewView)
+      await flushPromises()
+      const holdBtn = w
+        .findAll("button")
+        .find((b) => b.text().includes("按住看原图"))!
+      // 图片就绪后按钮才可用：VTU 对 disabled 元素 trigger 是空操作
+      expect(holdBtn).toBeTruthy()
+      expect(holdBtn.attributes("disabled")).toBeUndefined()
+
+      // 进调整 tab，曝光拖到 1（调色参数非零）
+      await w.findAll('[data-test="side-tab"]')[1].trigger("click")
+      await flushPromises()
+      const exposure = w
+        .findComponent({ name: "AdjustPanel" })
+        .findAll('input[type="range"]')[0]
+      await exposure.setValue("1")
+      await flushPromises()
+      // 强度拉到 50%：令按住前 heldMix=0.5，与按住时的 render(0) 可区分
+      await w.get('.fp-strength input[type="range"]').setValue("50")
+      await flushPromises()
+
+      const r = instances()[0]
+      r.setAdjustments.mockClear()
+      r.render.mockClear()
+
+      // 按下：恒等参数（全零）+ mix=0，同时绕过调色段与 LUT
+      await holdBtn.trigger("pointerdown")
+      const bypass = r.setAdjustments.mock.calls.at(-1)![0]
+      expect(Object.values(bypass).every((v) => v === 0)).toBe(true)
+      expect(r.render).toHaveBeenLastCalledWith(0)
+
+      // 松开：曝光=1 的参数与 0.5 的 LUT 强度完整恢复
+      await holdBtn.trigger("pointerup")
+      const restored = r.setAdjustments.mock.calls.at(-1)![0]
+      expect(restored.exposure).toBe(1)
+      expect(r.render).toHaveBeenLastCalledWith(0.5)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it("进入调整 tab 即排直方图采样，150ms 到点后 readFrameRGBA 被调用", async () => {
+    vi.useFakeTimers()
+    try {
+      const w = mount(FilterPreviewView)
+      await flushPromises()
+      const r = instances()[0]
+      r.readFrameRGBA.mockClear()
+
+      await w.findAll('[data-test="side-tab"]')[1].trigger("click")
+      await flushPromises()
+      // trailing 150ms 未到点：尚未采样
+      expect(r.readFrameRGBA).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(160)
+      expect(r.readFrameRGBA).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("直方图定时器到点前切回滤镜 tab，则跳过该次陈旧采样", async () => {
+    vi.useFakeTimers()
+    try {
+      const w = mount(FilterPreviewView)
+      await flushPromises()
+      const r = instances()[0]
+      r.readFrameRGBA.mockClear()
+      const tabs = w.findAll('[data-test="side-tab"]')
+
+      await tabs[1].trigger("click") // 调整：排一次 150ms 采样
+      await tabs[0].trigger("click") // 到点前切回滤镜
+      await flushPromises()
+      vi.advanceTimersByTime(160)
+      expect(r.readFrameRGBA).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
