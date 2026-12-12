@@ -33,12 +33,13 @@ describe("adjustment shader chunks", () => {
   })
 
   it("effect constants match the TS reference implementation", () => {
-    expect(frag).toContain("0.5")  // DEHAZE_CONTRAST
-    expect(frag).toContain("0.4")  // DEHAZE_SAT
-    expect(frag).toContain("0.12") // DEHAZE_EV
-    expect(frag).toContain("0.55") // VIGNETTE_MID_BASE
-    expect(frag).toContain("0.25") // VIGNETTE_MID_SPAN
-    expect(frag).toContain("0.08") // GRAIN_MAX
+    // 绑定声明名的正则，避免 "0.5"/"0.25" 等子串被无关代码真空满足
+    expect(frag).toMatch(/const float DEHAZE_CONTRAST = 0\.5;/)
+    expect(frag).toMatch(/const float DEHAZE_SAT = 0\.4;/)
+    expect(frag).toMatch(/const float DEHAZE_EV = 0\.12;/)
+    expect(frag).toMatch(/const float VIGNETTE_MID_BASE = 0\.55;/)
+    expect(frag).toMatch(/const float VIGNETTE_MID_SPAN = 0\.25;/)
+    expect(frag).toMatch(/const float GRAIN_MAX = 0\.08;/)
   })
 
   it("wires the new stages in spec order around the 3D LUT mix", () => {
