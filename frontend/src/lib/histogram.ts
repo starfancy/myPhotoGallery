@@ -50,27 +50,20 @@ function loadImage(url: string, signal?: AbortSignal): Promise<HTMLImageElement>
   })
 }
 
-function computeHistogramFromImage(img: HTMLImageElement, stride: number): Histogram {
-  const w = img.naturalWidth
-  const h = img.naturalHeight
-  // 用 OffscreenCanvas 有 GPU 到 CPU 内存拷贝更快，但兼容性一般；
-  // 这里退到普通 canvas，够快也够稳。
-  const canvas = document.createElement("canvas")
-  canvas.width = w
-  canvas.height = h
-  const ctx = canvas.getContext("2d", { willReadFrequently: true })
-  if (!ctx) throw new Error("2d context not available")
-  ctx.drawImage(img, 0, 0)
-  const data = ctx.getImageData(0, 0, w, h).data
-
+/** 对已解码 RGBA 缓冲分桶（纯函数）：stride 同时作用于 x/y 两个轴。 */
+export function computeHistogramFromRGBA(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  stride: number,
+): Histogram {
   const r = new Uint32Array(256)
   const g = new Uint32Array(256)
   const b = new Uint32Array(256)
   let sumR = 0, sumG = 0, sumB = 0, samples = 0
-  const rowStride = stride * w * 4
-  for (let y = 0; y < h; y += stride) {
-    const rowStart = y * w * 4
-    for (let x = 0; x < w; x += stride) {
+  for (let y = 0; y < height; y += stride) {
+    const rowStart = y * width * 4
+    for (let x = 0; x < width; x += stride) {
       const i = rowStart + x * 4
       const rv = data[i]
       const gv = data[i + 1]
@@ -83,8 +76,6 @@ function computeHistogramFromImage(img: HTMLImageElement, stride: number): Histo
       sumB += bv
       samples++
     }
-    // rowStride 计算保留（预留跳行优化空间；当前用 y+=stride 已足够）
-    void rowStride
   }
   return {
     r, g, b, samples,
@@ -92,6 +83,35 @@ function computeHistogramFromImage(img: HTMLImageElement, stride: number): Histo
     meanG: samples ? sumG / samples : 0,
     meanB: samples ? sumB / samples : 0,
   }
+}
+
+/** 从 canvas backing store 计算直方图（调色后画面的实时直方图入口）。 */
+export function computeHistogramFromCanvas(
+  canvas: HTMLCanvasElement,
+  opts: { stride?: number } = {},
+): Histogram {
+  const stride = opts.stride ?? 4
+  const ctx = canvas.getContext("2d", { willReadFrequently: true })
+  if (!ctx) throw new Error("2d context not available")
+  // 宽高取 ImageData 自身：全画布读取时与 canvas.width/height 等价，
+  // 且以 backing store 实际尺寸为准（jsdom 桩件的 canvas 仍是默认 300x150）。
+  const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height)
+  return computeHistogramFromRGBA(imageData.data, imageData.width, imageData.height, stride)
+}
+
+function computeHistogramFromImage(img: HTMLImageElement, stride: number): Histogram {
+  const w = img.naturalWidth
+  const h = img.naturalHeight
+  // 用 OffscreenCanvas 有 GPU 到 CPU 内存拷贝更快，但兼容性一般；
+  // 这里退到普通 canvas，够快也够稳。
+  const canvas = document.createElement("canvas")
+  canvas.width = w
+  canvas.height = h
+  const ctx = canvas.getContext("2d", { willReadFrequently: true })
+  if (!ctx) throw new Error("2d context not available")
+  ctx.drawImage(img, 0, 0)
+  const data = ctx.getImageData(0, 0, w, h).data
+  return computeHistogramFromRGBA(data, w, h, stride)
 }
 
 /**
