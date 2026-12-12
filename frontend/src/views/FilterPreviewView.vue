@@ -78,7 +78,18 @@
         @keydown="onSideKeydown"
       ></div>
       <main class="fp-stage">
-        <canvas ref="canvasEl" class="fp-canvas"></canvas>
+        <canvas
+          ref="canvasEl"
+          class="fp-canvas"
+          :class="{ 'is-full': previewTier === 'full' }"
+          :style="previewTier === 'full'
+            ? { transform: `translate(${panX}px, ${panY}px)` }
+            : undefined"
+          @pointerdown="onPanStart"
+          @pointermove="onPanMove"
+          @pointerup="onPanEnd"
+          @pointercancel="onPanEnd"
+        ></canvas>
         <div v-if="fallbackMsg" class="fp-fallback">{{ fallbackMsg }}</div>
         <div v-if="isLocal && !rendererReady && !fallbackMsg" class="fp-fallback">
           从上方"选择本地图片"按钮选一张照片，或直接把图片拖到页面（多张时只打开第一张），纯前端处理，不上传服务器
@@ -109,6 +120,16 @@
           <span>{{ mixPct }}%</span>
         </label>
         <button
+          v-if="fullSizeSupported"
+          type="button"
+          class="fp-tier-btn"
+          data-test="preview-tier"
+          :disabled="tierLoading"
+          @click="toggleTier"
+        >
+          {{ tierLoading ? "加载中..." : previewTier === "fit" ? "100%" : "适屏" }}
+        </button>
+        <button
           :disabled="!rendererReady"
           @pointerdown="holdStart"
           @pointerup="holdEnd"
@@ -117,8 +138,8 @@
         >按住看原图</button>
         <button :disabled="!rendererReady" @click="onDownload">下载 JPEG</button>
         <button
-          v-if="!isLocal"
-          :disabled="!rendererReady || !imageId || downloadingOriginal"
+          v-if="fullSizeSupported"
+          :disabled="!rendererReady || downloadingOriginal"
           @click="onDownloadOriginal"
         >{{ downloadingOriginal ? "处理中..." : "下载原尺寸 JPEG" }}</button>
       </div>
@@ -191,9 +212,15 @@ import {
 import { parseCube } from "../lib/lutParser"
 import type { LutData } from "../lib/lutParser"
 import { injectExif } from "../lib/exif"
+import {
+  fullSizeImageUrl,
+  supportsFullSizeExport,
+} from "../lib/adjustments/editorUrls"
 
 const route = useRoute()
 const isLocal = route.query.local === "1"
+// RAW 原字节浏览器无法解码：全尺寸源与导出统一走后端 /render 端点
+const isRaw = route.query.raw === "1"
 const sha1 = String(route.query.sha1 ?? "")
 const name = ref(String(route.query.name ?? ""))
 const imageId = route.query.image_id ? Number(route.query.image_id) : null
@@ -420,6 +447,98 @@ let currentMix = 0
 let heldMix: number | null = null
 const lutCache = new Map<string, LutData>()
 
+// ---- 适屏/100% 两档预览：100% 拉全尺寸源换纹理，字节保留供导出复用 ----
+const previewTier = ref<"fit" | "full">("fit")
+const tierLoading = ref(false)
+const fullSizeImg = ref<HTMLImageElement | null>(null)
+const fullSizeBytes = ref<ArrayBuffer | null>(null)
+const panX = ref(0)
+const panY = ref(0)
+/** 图库模式 + 有 imageId + 格式受支持（RAW 由 /render 兜底，HEIC 等隐藏） */
+const fullSizeSupported = computed(
+  () => !isLocal && imageId !== null && supportsFullSizeExport(name.value, isRaw),
+)
+/** 4000 万像素守卫：超过则 confirm，避免一次性解码吃掉数 GB 内存 */
+const MP_GUARD = 40_000_000
+
+async function switchToFull(): Promise<void> {
+  if (!renderer || tierLoading.value || previewTier.value === "full") return
+  if (imageId === null) return
+  tierLoading.value = true
+  try {
+    // fetch 字节 → object URL 解码：同时保留字节供全尺寸导出复用，不重复请求
+    const res = await fetch(fullSizeImageUrl(imageId, isRaw))
+    if (!res.ok) throw new Error(`fetch failed: ${res.status}`)
+    const bytes = await res.arrayBuffer()
+    const objectUrl = URL.createObjectURL(new Blob([bytes]))
+    let img: HTMLImageElement
+    try {
+      img = await loadImage(objectUrl)
+    } finally {
+      URL.revokeObjectURL(objectUrl)
+    }
+    if (
+      img.width * img.height > MP_GUARD &&
+      !window.confirm(
+        `这张图超过 4000 万像素（${img.width}×${img.height}），100% 预览可能占用大量内存，是否继续？`,
+      )
+    ) {
+      return
+    }
+    fullSizeImg.value = img
+    fullSizeBytes.value = bytes
+    renderer.setImage(img)
+    renderer.render(currentMix)
+    previewTier.value = "full"
+    panX.value = 0
+    panY.value = 0
+  } catch (err) {
+    window.alert("全尺寸图片加载失败")
+    console.warn(err)
+  } finally {
+    tierLoading.value = false
+  }
+}
+
+async function switchToFit(): Promise<void> {
+  if (!renderer || previewTier.value === "fit") return
+  // 释放全尺寸解码图（24MP RGBA ≈ 96MB+）与保留字节
+  fullSizeImg.value = null
+  fullSizeBytes.value = null
+  if (lastImg) {
+    renderer.setImage(lastImg)
+    renderer.render(currentMix)
+  }
+  previewTier.value = "fit"
+  panX.value = 0
+  panY.value = 0
+}
+
+function toggleTier(): void {
+  if (previewTier.value === "fit") void switchToFull()
+  else void switchToFit()
+}
+
+// 100% 档平移（jsdom 无真实布局，只保证绑定不报错；真机效果留给人工冒烟）
+let panning = false
+let panStartX = 0
+let panStartY = 0
+function onPanStart(e: PointerEvent): void {
+  if (previewTier.value !== "full") return
+  panning = true
+  panStartX = e.clientX - panX.value
+  panStartY = e.clientY - panY.value
+  ;(e.target as HTMLElement).setPointerCapture?.(e.pointerId)
+}
+function onPanMove(e: PointerEvent): void {
+  if (!panning) return
+  panX.value = e.clientX - panStartX
+  panY.value = e.clientY - panStartY
+}
+function onPanEnd(): void {
+  panning = false
+}
+
 let cancelled = false
 onUnmounted(() => {
   cancelled = true
@@ -551,37 +670,43 @@ function triggerDownload(blob: Blob, suffix: string) {
 }
 
 async function onDownloadOriginal() {
-  if (!renderer || !imageId || !lastImg) return
+  if (!renderer || imageId === null || downloadingOriginal.value) return
+  // HEIC/AVIF 等浏览器不可解码、RAW 之外又无后端兜底的格式：直接不处理
+  if (!supportsFullSizeExport(name.value, isRaw)) return
   downloadingOriginal.value = true
   try {
-    // 1. 拉原图
-    const res = await fetch(`/api/image/${imageId}`)
-    if (!res.ok) throw new Error(`fetch original failed: ${res.status}`)
-    const blob = await res.blob()
-    // 原图字节在手：导出时保留原图 EXIF（无 EXIF 的格式 injectExif 会自动原样返回）
-    const sourceBytes = await blob.arrayBuffer()
-    const objectUrl = URL.createObjectURL(blob)
-    try {
-      const origImg = await loadImage(objectUrl)
-      // 2. 临时把主 canvas 切到原图尺寸，套用当前 LUT + mix
-      renderer.setImage(origImg)
-      renderer.render(currentMix)
-      const outBlob = await renderer.exportJpeg(0.95)
-      const merged = injectExif(
-        sourceBytes,
-        new Uint8Array(await outBlob.arrayBuffer()),
-      )
-      triggerDownload(
-        new Blob([merged], { type: "image/jpeg" }),
-        `${activeId.value ?? "original"}-full`,
-      )
-    } finally {
-      URL.revokeObjectURL(objectUrl)
-      // 3. 恢复预览：切回 1600 缩略图
-      if (!cancelled && renderer && lastImg) {
-        renderer.setImage(lastImg)
-        renderer.render(currentMix)
+    let sourceBytes: ArrayBuffer
+    let sourceImage: HTMLImageElement
+    // 已在 100% 档：直接复用档位加载时保留的字节与解码图，零重复请求
+    if (previewTier.value === "full" && fullSizeImg.value && fullSizeBytes.value) {
+      sourceImage = fullSizeImg.value
+      sourceBytes = fullSizeBytes.value
+    } else {
+      // RAW 走 /render 全尺寸 JPEG，普通可显示格式走 /api/image/{id} 原字节
+      const res = await fetch(fullSizeImageUrl(imageId, isRaw))
+      if (!res.ok) throw new Error(`fetch failed: ${res.status}`)
+      sourceBytes = await res.arrayBuffer()
+      const objectUrl = URL.createObjectURL(new Blob([sourceBytes]))
+      try {
+        sourceImage = await loadImage(objectUrl)
+        // 临时把主 canvas 切到原图尺寸，套用当前 LUT + 调色 + mix
+        renderer.setImage(sourceImage)
+      } finally {
+        URL.revokeObjectURL(objectUrl)
       }
+    }
+    renderer.render(currentMix)
+    const outBlob = await renderer.exportJpeg(0.95)
+    // 原图字节在手：导出时保留原图 EXIF（无 EXIF 的格式 injectExif 会自动原样返回）
+    const merged = new Blob(
+      [injectExif(new Uint8Array(sourceBytes), new Uint8Array(await outBlob.arrayBuffer()))],
+      { type: "image/jpeg" },
+    )
+    triggerDownload(merged, `${activeId.value ?? "original"}-full`)
+    // 适屏档临时换过纹理：恢复 1600 缩略图预览
+    if (previewTier.value === "fit" && lastImg) {
+      renderer.setImage(lastImg)
+      renderer.render(currentMix)
     }
   } catch (err) {
     console.warn("original download failed", err)
@@ -825,6 +950,17 @@ async function renderThumbs() {
   max-width: 100%; max-height: 100%;
   object-fit: contain;
 }
+/* 100% 档：解除适屏约束，按原始像素显示并允许指针拖拽平移 */
+.fp-canvas.is-full {
+  max-width: none; max-height: none;
+  object-fit: none; cursor: grab; touch-action: none;
+}
+.fp-canvas.is-full:active { cursor: grabbing; }
+.fp-tier-btn {
+  padding: 6px 14px; border-radius: 6px; border: 1px solid #444;
+  background: #2a2a2a; color: #eee; cursor: pointer;
+}
+.fp-tier-btn:disabled { opacity: 0.5; cursor: default; }
 .fp-fallback {
   position: absolute; padding: 24px; color: #f87171; text-align: center;
 }

@@ -1,9 +1,18 @@
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { flushPromises, mount } from "@vue/test-utils"
 
-// mock 路由：直接返回 query，无需真实 router 插件
+// 可变路由 mock：factory 提升时闭包引用 vi.hoisted 变量绕过 TDZ，
+// RAW 用例可在运行期写入 mockRoute.query.raw，afterEach 复位
+const mockRoute = vi.hoisted(() => ({
+  // 注意：默认 query 带 image_id——档位/原尺寸按钮的 fullSizeSupported 要求 imageId 存在
+  query: {
+    sha1: "abc123",
+    name: "IMG_0001.jpg",
+    image_id: "1",
+  } as Record<string, string>,
+}))
 vi.mock("vue-router", () => ({
-  useRoute: () => ({ query: { sha1: "abc123", name: "IMG_0001.jpg" } }),
+  useRoute: () => mockRoute,
   useRouter: () => ({ replace: vi.fn() }),
 }))
 
@@ -96,6 +105,54 @@ function thumbInstances(): any[] {
   return (thumbMod.LutRenderer as unknown as { instances: any[] }).instances
 }
 
+// 同时养活挂载期 LUT 加载与全尺寸源拉取的 fetch 工厂：
+// 裸 blob mock 会让 /api/luts 的 json() 抛错、饿死 LUT 加载
+function lutsAwareFetch() {
+  return vi.fn(async (url: string) => {
+    if (url === "/api/luts") {
+      return {
+        ok: true,
+        json: async () => [
+          { group: "synthetic",
+            items: [{ slug: "warm", label: "暖色调", sort_order: 0 }] },
+        ],
+      }
+    }
+    if (String(url).includes("/cube")) {
+      return { ok: true, text: async () => "LUT_3D_SIZE 1\n0.1 0.2 0.3" }
+    }
+    // 全尺寸源：视图走 res.arrayBuffer()，同时保留 blob 桩兼容其他路径
+    return {
+      ok: true,
+      blob: async () => new Blob([new Uint8Array(8)], { type: "image/jpeg" }),
+      arrayBuffer: async () => new Uint8Array(8).buffer,
+    }
+  })
+}
+
+// 前序用例的 vi.unstubAllGlobals 会清掉文件级 Image/URL 桩，新用例按需补齐
+function stubLandscapeImage() {
+  vi.stubGlobal("Image", class {
+    onload: (() => void) | null = null
+    set src(_url: string) {
+      queueMicrotask(() => {
+        ;(this as unknown as { width: number }).width = 1600
+        ;(this as unknown as { height: number }).height = 1000
+        this.onload?.()
+      })
+    }
+  })
+}
+
+// jsdom 24 未实现 URL.createObjectURL，全尺寸加载链路需要桩
+function stubUrl() {
+  vi.stubGlobal("URL", {
+    ...URL,
+    createObjectURL: () => "blob:fake",
+    revokeObjectURL: vi.fn(),
+  })
+}
+
 describe("FilterPreviewView", () => {
   beforeAll(() => {
     // jsdom 未实现 toDataURL，视图在小样循环里会调一次；给个桩避免 stderr 噪音
@@ -105,6 +162,10 @@ describe("FilterPreviewView", () => {
     // 两个 mock 的实例数组都要清空，避免跨用例拿到上一次挂载的残留渲染器
     instances().length = 0
     thumbInstances().length = 0
+  })
+  afterEach(() => {
+    // RAW 用例写入的 query.raw 必须复位，避免污染后续挂载的 isRaw 判断
+    delete mockRoute.query.raw
   })
 
   it("loads image from /api/thumb/{sha1}?size=1600", async () => {
@@ -134,13 +195,19 @@ describe("FilterPreviewView", () => {
     expect(spy).not.toHaveBeenCalled()
   })
 
-  it("original-size download button rendered only when image_id present", () => {
-    // 当前文件级 mock 的 useRoute 没有 image_id（见顶部 vi.mock），
-    // 所以"原尺寸下载"按钮应被禁用（:disabled="!imageId"）。
+  it("原尺寸下载按钮仅在 image_id 存在时渲染（v-if 走 fullSizeSupported，旧实现仅 disabled）", () => {
+    // 默认 mockRoute 带 image_id=1 且 name 为 jpg：按钮渲染
     const w = mount(FilterPreviewView)
-    const origBtn = w.findAll("button").find((b) => b.text().includes("原尺寸"))
-    expect(origBtn).toBeTruthy()
-    expect(origBtn!.attributes("disabled")).toBeDefined()
+    expect(w.findAll("button").some((b) => b.text().includes("原尺寸"))).toBe(true)
+    // 摘掉 image_id：fullSizeSupported 变 false，按钮直接不渲染
+    const savedId = mockRoute.query.image_id
+    delete mockRoute.query.image_id
+    try {
+      const w2 = mount(FilterPreviewView)
+      expect(w2.findAll("button").some((b) => b.text().includes("原尺寸"))).toBe(false)
+    } finally {
+      mockRoute.query.image_id = savedId
+    }
   })
 
   it("strip toggle hides thumbnail strip", async () => {
@@ -590,5 +657,52 @@ describe("FilterPreviewView", () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it("图库模式显示适屏/100% 档位按钮，默认标签为 100%", async () => {
+    // 前序用例可能已 unstub 全局桩，挂载前补齐 Image/fetch
+    stubLandscapeImage()
+    vi.stubGlobal("fetch", lutsAwareFetch())
+    const w = mount(FilterPreviewView)
+    await flushPromises()
+    const tier = w.find('[data-test="preview-tier"]')
+    expect(tier.exists()).toBe(true)
+    expect(tier.text()).toContain("100%")
+    vi.unstubAllGlobals()
+  })
+
+  it("点击 100% 拉取全尺寸源并 setImage，再点适屏释放", async () => {
+    stubLandscapeImage()
+    stubUrl()
+    const fetchFn = lutsAwareFetch()
+    vi.stubGlobal("fetch", fetchFn)
+    const w = mount(FilterPreviewView)
+    await flushPromises()
+    const r = instances()[0]
+
+    await w.get('[data-test="preview-tier"]').trigger("click")
+    await flushPromises()
+    expect(fetchFn.mock.calls.some((c) => String(c[0]).includes("/api/image/"))).toBe(true)
+    expect(r.setImage).toHaveBeenCalledTimes(2) // 初始 1600 + 全尺寸
+
+    await w.get('[data-test="preview-tier"]').trigger("click")
+    await flushPromises()
+    // 回到适屏：重新载入 1600 源（释放全尺寸解码图）
+    expect(r.setImage).toHaveBeenCalledTimes(3)
+    vi.unstubAllGlobals()
+  })
+
+  it("RAW 模式（raw=1）全尺寸 URL 走 /render 端点", async () => {
+    mockRoute.query.raw = "1"
+    stubLandscapeImage()
+    stubUrl()
+    const fetchFn = lutsAwareFetch()
+    vi.stubGlobal("fetch", fetchFn)
+    const w = mount(FilterPreviewView)
+    await flushPromises()
+    await w.get('[data-test="preview-tier"]').trigger("click")
+    await flushPromises()
+    expect(fetchFn.mock.calls.some((c) => String(c[0]).endsWith("/render"))).toBe(true)
+    vi.unstubAllGlobals()
   })
 })

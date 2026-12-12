@@ -213,4 +213,12 @@ describe("FilterPreviewView 本地模式", () => {
     expect((input.element as HTMLInputElement).value).toBe("")
     expect(w.find(".fp-name").text()).toContain("again.jpg")
   })
+
+  it("本地拖图模式不显示 100% 档位与原尺寸下载按钮", async () => {
+    const w = mount(FilterPreviewView)
+    await flushPromises()
+    expect(w.find('[data-test="preview-tier"]').exists()).toBe(false)
+    const origBtn = w.findAll("button").find((b) => b.text().includes("原尺寸"))
+    expect(origBtn?.exists() ?? false).toBe(false)
+  })
 })
