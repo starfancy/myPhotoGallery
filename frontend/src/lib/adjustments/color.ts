@@ -137,6 +137,8 @@ export const DEHAZE_EV = 0.12
 export const VIGNETTE_MID_BASE = 0.55
 export const VIGNETTE_MID_SPAN = 0.25
 export const GRAIN_MAX = 0.08
+/** 颗粒亮度权重的暗部下限：暗部半幅、亮部满幅。 */
+export const GRAIN_LUMA_SHADOW = 0.5
 
 /** 去雾：微曝光 + 绕 0.5 对比度 + 绕 luma 饱和度，三者随 k 线性。 */
 export function applyDehaze(rgb: Rgb, dehaze: number): Rgb {
@@ -199,7 +201,13 @@ export function grainHash21(x: number, y: number): number {
   return s - Math.floor(s)
 }
 
-/** 颗粒幅度：满量程 ±GRAIN_MAX，零量纲为 0。 */
-export function grainDelta(x: number, y: number, amount: number): number {
-  return (grainHash21(x, y) - 0.5) * 2 * GRAIN_MAX * (amount / 100)
+/** 颗粒幅度：满量程 ±GRAIN_MAX，随亮度加权（w∈[0.5,1]）；零量纲为 0。 */
+export function grainDelta(
+  x: number,
+  y: number,
+  amount: number,
+  lumaValue: number,
+): number {
+  const w = GRAIN_LUMA_SHADOW + (1 - GRAIN_LUMA_SHADOW) * lumaValue
+  return (grainHash21(x, y) - 0.5) * 2 * GRAIN_MAX * (amount / 100) * w
 }

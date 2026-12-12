@@ -1,6 +1,7 @@
 import {
   CONTRAST_GAIN,
   DEHAZE_CONTRAST,
+  GRAIN_LUMA_SHADOW,
   GRAIN_MAX,
   LUMA_B,
   LUMA_G,
@@ -225,9 +226,22 @@ describe("grain reference math", () => {
     expect(a).toBeLessThan(1)
   })
 
-  it("zero amount yields zero delta; full amount is bounded by GRAIN_MAX", () => {
-    expect(grainDelta(3, 7, 0)).toBe(0)
-    const d = grainDelta(3, 7, 100)
-    expect(Math.abs(d)).toBeLessThanOrEqual(GRAIN_MAX + 1e-12)
+  it("zero amount yields zero delta at any luma", () => {
+    expect(grainDelta(3, 7, 0, 0)).toBe(0)
+    expect(grainDelta(3, 7, 0, 1)).toBe(0)
+  })
+
+  it("full amount is bounded by GRAIN_MAX and weighted by luma", () => {
+    const dark = grainDelta(3, 7, 100, 0)
+    const bright = grainDelta(3, 7, 100, 1)
+    expect(Math.abs(bright)).toBeLessThanOrEqual(GRAIN_MAX + 1e-12)
+    // 暗部权重 = GRAIN_LUMA_SHADOW，恰为亮部的一半
+    expect(Math.abs(dark)).toBeCloseTo(Math.abs(bright) * GRAIN_LUMA_SHADOW, 10)
+  })
+
+  it("weight spans [0.5, 1] across the luma range", () => {
+    const mid = grainDelta(3, 7, 100, 0.5)
+    const bright = grainDelta(3, 7, 100, 1)
+    expect(Math.abs(mid)).toBeCloseTo(Math.abs(bright) * 0.75, 10)
   })
 })

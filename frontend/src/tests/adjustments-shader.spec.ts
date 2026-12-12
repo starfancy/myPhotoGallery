@@ -40,6 +40,7 @@ describe("adjustment shader chunks", () => {
     expect(frag).toMatch(/const float VIGNETTE_MID_BASE = 0\.55;/)
     expect(frag).toMatch(/const float VIGNETTE_MID_SPAN = 0\.25;/)
     expect(frag).toMatch(/const float GRAIN_MAX = 0\.08;/)
+    expect(frag).toMatch(/const float GRAIN_LUMA_SHADOW = 0\.5;/)
   })
 
   it("wires the new stages in spec order around the 3D LUT mix", () => {
@@ -98,6 +99,11 @@ describe("adjustment shader chunks", () => {
     expect(frag).toMatch(/gl_FragCoord/)
     expect(frag).toContain("43758.5453")
     expect(frag).toMatch(/\(\s*h\s*-\s*0\.5\s*\)\s*\/\s*255\.0/)
+  })
+
+  it("grainStage weights noise by luma while keeping the coordinate hash", () => {
+    expect(frag).toContain("GRAIN_LUMA_SHADOW + (1.0 - GRAIN_LUMA_SHADOW) * lumaOf(c)")
+    expect(frag).toMatch(/grainStage[\s\S]*?hash21\(fragCoord\)/)
   })
 
   it("builder output is stable content across calls", () => {

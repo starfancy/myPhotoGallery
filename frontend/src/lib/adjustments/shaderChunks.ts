@@ -64,6 +64,7 @@ const float DEHAZE_EV = 0.12;
 const float VIGNETTE_MID_BASE = 0.55;
 const float VIGNETTE_MID_SPAN = 0.25;
 const float GRAIN_MAX = 0.08;
+const float GRAIN_LUMA_SHADOW = 0.5;
 
 float lumaOf(vec3 c) {
   return dot(c, LUMA_COEFF);
@@ -158,10 +159,11 @@ float hash21(vec2 p) {
   return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
 }
 
-// 阶段 13：颗粒，坐标 hash 加性噪声，零量纲恒等，无时间种子保证导出可复现
+// 阶段 13：颗粒，坐标 hash 加性噪声随亮度加权（暗部半幅、亮部满幅），零量纲恒等，无时间种子
 vec3 grainStage(vec2 fragCoord, vec3 c) {
   float amount = u_params[P_GRAIN_AMOUNT] / 100.0;
-  float g = (hash21(fragCoord) - 0.5) * 2.0 * GRAIN_MAX * amount;
+  float w = GRAIN_LUMA_SHADOW + (1.0 - GRAIN_LUMA_SHADOW) * lumaOf(c);
+  float g = (hash21(fragCoord) - 0.5) * 2.0 * GRAIN_MAX * amount * w;
   return c + vec3(g);
 }
 
