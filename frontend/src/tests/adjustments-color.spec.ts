@@ -1,14 +1,23 @@
 import {
   CONTRAST_GAIN,
+  DEHAZE_CONTRAST,
+  GRAIN_MAX,
   LUMA_B,
   LUMA_G,
   LUMA_R,
   TEMP_GAIN,
+  VIGNETTE_MID_BASE,
   ZONE_STRENGTH,
   applyAdjustments,
+  applyDehaze,
+  applyVignette,
+  evalCurveLut,
+  grainDelta,
+  grainHash21,
   luma,
   smoothstep01,
 } from "../lib/adjustments/color"
+import { identityCurveLut } from "../lib/adjustments/curve"
 import { DEFAULT_PARAMS, type AdjustmentParams } from "../lib/adjustments/types"
 
 // 浮点断言统一容差
@@ -121,5 +130,78 @@ describe("color reference math", () => {
       expect(c).toBeGreaterThanOrEqual(0)
       expect(c).toBeLessThanOrEqual(1)
     }
+  })
+})
+
+describe("dehaze reference math", () => {
+  it("zero dehaze is identity", () => {
+    const rgb: [number, number, number] = [0.3, 0.5, 0.7]
+    expect(applyDehaze(rgb, 0)).toEqual(rgb)
+  })
+
+  it("positive dehaze chains exposure then 0.5-pivot contrast on gray", () => {
+    const [r] = applyDehaze([0.5, 0.5, 0.5], 100)
+    // 灰像素饱和度阶段不变；手动按 曝光→对比度 顺序推导期望值
+    const afterExposure = 0.5 * 2 ** 0.12
+    const expected = (afterExposure - 0.5) * (1 + DEHAZE_CONTRAST) + 0.5
+    expect(r).toBeCloseTo(expected, 6)
+  })
+
+  it("dehaze increases chroma of a colored pixel", () => {
+    const base: [number, number, number] = [0.8, 0.4, 0.2]
+    const out = applyDehaze(base, 100)
+    const spread = (c: number[]) => Math.max(...c) - Math.min(...c)
+    expect(spread(out)).toBeGreaterThan(spread(base))
+  })
+})
+
+describe("curve LUT lookup", () => {
+  it("identity LUT maps x to x", () => {
+    const lut = identityCurveLut()
+    expect(evalCurveLut(lut, 0)).toBeCloseTo(0, 6)
+    expect(evalCurveLut(lut, 0.5)).toBeCloseTo(0.5, 1)
+    expect(evalCurveLut(lut, 1)).toBeCloseTo(1, 6)
+  })
+
+  it("clamps out-of-range x", () => {
+    const lut = identityCurveLut()
+    expect(evalCurveLut(lut, -1)).toBe(0)
+    expect(evalCurveLut(lut, 2)).toBeCloseTo(1, 6)
+  })
+})
+
+describe("vignette reference math", () => {
+  it("zero amount is identity everywhere", () => {
+    expect(applyVignette([0.4, 0.4, 0.4], 0.5, 0.5, 0, 0)).toEqual([0.4, 0.4, 0.4])
+  })
+
+  it("center pixel is never darkened", () => {
+    const out = applyVignette([0.5, 0.5, 0.5], 0.5, 0.5, 100, 0)
+    expect(out[0]).toBeCloseTo(0.5, 6)
+  })
+
+  it("positive amount darkens a corner pixel", () => {
+    const corner = applyVignette([0.5, 0.5, 0.5], 0, 0, 100, 0)
+    expect(corner[0]).toBeLessThan(0.5)
+  })
+
+  it("midpoint constant matches the shader contract", () => {
+    expect(VIGNETTE_MID_BASE).toBe(0.55)
+  })
+})
+
+describe("grain reference math", () => {
+  it("hash is deterministic and within [0,1)", () => {
+    const a = grainHash21(3, 7)
+    const b = grainHash21(3, 7)
+    expect(a).toBe(b)
+    expect(a).toBeGreaterThanOrEqual(0)
+    expect(a).toBeLessThan(1)
+  })
+
+  it("zero amount yields zero delta; full amount is bounded by GRAIN_MAX", () => {
+    expect(grainDelta(3, 7, 0)).toBe(0)
+    const d = grainDelta(3, 7, 100)
+    expect(Math.abs(d)).toBeLessThanOrEqual(GRAIN_MAX + 1e-12)
   })
 })

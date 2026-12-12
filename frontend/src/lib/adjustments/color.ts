@@ -128,3 +128,62 @@ export function applyAdjustments(
   out = applyVibranceSaturation(out, p.vibrance, p.saturation)
   return [clamp01(out[0]), clamp01(out[1]), clamp01(out[2])]
 }
+
+// ---- Phase 3：去雾/曲线查表/晕影/颗粒（与 shaderChunks 新阶段同构）----
+
+export const DEHAZE_CONTRAST = 0.5
+export const DEHAZE_SAT = 0.4
+export const DEHAZE_EV = 0.12
+export const VIGNETTE_MID_BASE = 0.55
+export const VIGNETTE_MID_SPAN = 0.25
+export const GRAIN_MAX = 0.08
+
+/** 去雾：微曝光 + 绕 0.5 对比度 + 绕 luma 饱和度，三者随 k 线性。 */
+export function applyDehaze(rgb: Rgb, dehaze: number): Rgb {
+  const k = dehaze / 100
+  let out: Rgb = [rgb[0] * 2 ** (DEHAZE_EV * k), rgb[1] * 2 ** (DEHAZE_EV * k), rgb[2] * 2 ** (DEHAZE_EV * k)]
+  const ck = 1 + DEHAZE_CONTRAST * k
+  out = [(out[0] - 0.5) * ck + 0.5, (out[1] - 0.5) * ck + 0.5, (out[2] - 0.5) * ck + 0.5]
+  const l = luma(out[0], out[1], out[2])
+  const sk = 1 + DEHAZE_SAT * k
+  return [l + (out[0] - l) * sk, l + (out[1] - l) * sk, l + (out[2] - l) * sk]
+}
+
+/** 在 256 级 RGBA 1D LUT 上查红通道（三通道灰度相等），输入输出均 0..1。 */
+export function evalCurveLut(lut: Uint8ClampedArray, x: number): number {
+  const cx = Math.min(1, Math.max(0, x))
+  const f = cx * 255
+  const i = Math.min(255, Math.floor(f))
+  const frac = f - i
+  const a = lut[i * 4]
+  const b = lut[Math.min(255, i + 1) * 4]
+  return (a + (b - a) * frac) / 255
+}
+
+/** 晕影：以画面中心为圆心的径向压暗（amount 为负时变亮）。 */
+export function applyVignette(
+  rgb: Rgb,
+  u: number,
+  v: number,
+  amount: number,
+  midpoint: number,
+): Rgb {
+  const mid = VIGNETTE_MID_BASE + (midpoint / 100) * VIGNETTE_MID_SPAN
+  const dx = u - 0.5
+  const dy = v - 0.5
+  const d = Math.sqrt(dx * dx + dy * dy)
+  const mask = smoothstep01(mid * 0.6, mid, d)
+  const factor = 1 - (amount / 100) * mask
+  return [rgb[0] * factor, rgb[1] * factor, rgb[2] * factor]
+}
+
+/** 与 GLSL hash21 同公式的确定性 hash（浮点实现差异不要求位等同，测确定性与边界）。 */
+export function grainHash21(x: number, y: number): number {
+  const s = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453
+  return s - Math.floor(s)
+}
+
+/** 颗粒幅度：满量程 ±GRAIN_MAX，零量纲为 0。 */
+export function grainDelta(x: number, y: number, amount: number): number {
+  return (grainHash21(x, y) - 0.5) * 2 * GRAIN_MAX * (amount / 100)
+}
