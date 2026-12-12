@@ -5,21 +5,20 @@ import {
 import { ADJUSTMENT_FIELDS } from "../lib/adjustments/types"
 
 describe("adjustment group definitions", () => {
-  it("covers all ten T1 fields exactly once across two groups", () => {
+  it("covers all fourteen fields exactly once across three groups", () => {
     const grouped = ADJUSTMENT_GROUPS.flatMap((g) => g.fields)
-    expect(grouped).toHaveLength(10)
+    expect(grouped).toHaveLength(14)
     expect([...grouped].sort()).toEqual([...ADJUSTMENT_FIELDS].sort())
   })
 
-  it("光效组含六个分区/曝光字段，颜色组含白平衡与彩度", () => {
-    const light = ADJUSTMENT_GROUPS.find((g) => g.key === "light")!
-    const color = ADJUSTMENT_GROUPS.find((g) => g.key === "color")!
-    expect(light.label).toBe("光效")
-    expect(light.fields).toEqual([
-      "exposure", "contrast", "highlights", "shadows", "whites", "blacks",
+  it("效果组含去雾/晕影/颗粒四个字段", () => {
+    const effect = ADJUSTMENT_GROUPS.find((g) => g.key === "effect")!
+    expect(effect.label).toBe("效果")
+    expect(effect.fields).toEqual([
+      "dehaze", "vignetteAmount", "vignetteMidpoint", "grainAmount",
     ])
-    expect(color.label).toBe("颜色")
-    expect(color.fields).toEqual(["temperature", "tint", "vibrance", "saturation"])
+    expect(FIELD_META.grainAmount).toMatchObject({ min: 0, max: 100, step: 1 })
+    expect(FIELD_META.dehaze).toMatchObject({ min: -100, max: 100, step: 1 })
   })
 
   it("exposure uses EV range -2..2 step 0.01; sliders use -100..100 step 1", () => {

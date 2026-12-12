@@ -3,6 +3,8 @@ import {
   DEFAULT_PARAMS,
   EXPOSURE_MAX,
   EXPOSURE_MIN,
+  GRAIN_MAX,
+  GRAIN_MIN,
   PARAM_INDEX,
   SLIDER_MAX,
   SLIDER_MIN,
@@ -11,12 +13,13 @@ import {
 } from "../lib/adjustments/types"
 
 describe("adjustments types", () => {
-  it("exposes the ten T1 fields in fixed uniform order", () => {
+  it("exposes the fourteen adjustment fields in fixed uniform order", () => {
     expect(ADJUSTMENT_FIELDS).toEqual([
       "exposure", "contrast", "highlights", "shadows", "whites", "blacks",
       "temperature", "tint", "vibrance", "saturation",
+      "dehaze", "vignetteAmount", "vignetteMidpoint", "grainAmount",
     ])
-    expect(ADJUSTMENT_FIELDS).toHaveLength(10)
+    expect(ADJUSTMENT_FIELDS).toHaveLength(14)
   })
 
   it("default params are all zero and cover every field", () => {
@@ -26,20 +29,27 @@ describe("adjustments types", () => {
     }
   })
 
-  it("PARAM_INDEX is a unique 0..9 mapping matching ADJUSTMENT_FIELDS", () => {
+  it("PARAM_INDEX is a unique 0..13 mapping matching ADJUSTMENT_FIELDS", () => {
     const indices = ADJUSTMENT_FIELDS.map((f) => PARAM_INDEX[f])
-    expect(indices).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+    expect(indices).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13])
   })
 
-  it("toUniformArray follows PARAM_ORDER with a length of 10", () => {
+  it("toUniformArray follows PARAM_ORDER with a length of 14", () => {
     const p: AdjustmentParams = {
       exposure: 0.5, contrast: 10, highlights: -20, shadows: 30, whites: 0,
       blacks: -5, temperature: 40, tint: -8, vibrance: 15, saturation: 0,
+      dehaze: 10, vignetteAmount: -20, vignetteMidpoint: 5, grainAmount: 0,
     }
     const arr = toUniformArray(p)
     expect(arr).toBeInstanceOf(Float32Array)
-    expect(Array.from(arr)).toEqual([0.5, 10, -20, 30, 0, -5, 40, -8, 15, 0])
-    expect(arr.length).toBe(10)
+    expect(Array.from(arr)).toEqual([0.5, 10, -20, 30, 0, -5, 40, -8, 15, 0, 10, -20, 5, 0])
+    expect(arr.length).toBe(14)
+  })
+
+  it("grain is bounded to 0..100 while other effect sliders use -100..100", () => {
+    expect(GRAIN_MIN).toBe(0)
+    expect(GRAIN_MAX).toBe(100)
+    expect(SLIDER_MIN).toBe(-100)
   })
 
   it("exposes documented ranges", () => {

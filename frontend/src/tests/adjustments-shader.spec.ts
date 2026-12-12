@@ -15,8 +15,8 @@ describe("adjustment shader chunks", () => {
     expect(frag).toMatch(/precision\s+mediump\s+sampler3D;/)
   })
 
-  it("declares the ten-slot param uniform and every stage entry point", () => {
-    expect(frag).toContain("uniform float u_params[10];")
+  it("declares the fourteen-slot param uniform and every stage entry point", () => {
+    expect(frag).toContain("uniform float u_params[14];")
     for (const stage of [
       "whiteBalance", "exposureStage", "toneZones",
       "contrastStage", "vibranceSaturation", "dither",

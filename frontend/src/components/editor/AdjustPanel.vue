@@ -50,7 +50,11 @@
 
 <script setup lang="ts">
 import { computed } from "vue"
-import { ADJUSTMENT_GROUPS, FIELD_META } from "../../lib/adjustments/groups"
+import {
+  ADJUSTMENT_GROUPS,
+  FIELD_META,
+  type AdjustmentGroupDef,
+} from "../../lib/adjustments/groups"
 import {
   ADJUSTMENT_FIELDS,
   type AdjustmentField,
@@ -61,7 +65,7 @@ const props = defineProps<{ modelValue: AdjustmentParams }>()
 const emit = defineEmits<{
   (e: "update:modelValue", payload: { field: AdjustmentField; value: number }): void
   (e: "reset-field", field: AdjustmentField): void
-  (e: "reset-group", key: "light" | "color"): void
+  (e: "reset-group", key: AdjustmentGroupDef["key"]): void
   (e: "reset-all"): void
 }>()
 

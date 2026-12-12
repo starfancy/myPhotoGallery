@@ -1,17 +1,19 @@
 /**
- * 调整面板的滑块分组与字段元数据（2B 仅 T1 十项；
- * 后续 phase 的去雾/晕影/颗粒/清晰度在此追加分组，不改动既有字段顺序）。
+ * 调整面板的滑块分组与字段元数据（Phase 3：光效/颜色/效果三组共十四项；
+ * 后续参数仍在此追加分组，不改动既有字段顺序）。
  */
 import {
   EXPOSURE_MAX,
   EXPOSURE_MIN,
+  GRAIN_MAX,
+  GRAIN_MIN,
   SLIDER_MAX,
   SLIDER_MIN,
   type AdjustmentField,
 } from "./types"
 
 export interface AdjustmentGroupDef {
-  key: "light" | "color"
+  key: "light" | "color" | "effect"
   label: string
   fields: AdjustmentField[]
 }
@@ -34,6 +36,10 @@ export const FIELD_META: Record<AdjustmentField, FieldMeta> = {
   tint: { label: "色调", min: SLIDER_MIN, max: SLIDER_MAX, step: 1 },
   vibrance: { label: "自然饱和度", min: SLIDER_MIN, max: SLIDER_MAX, step: 1 },
   saturation: { label: "饱和度", min: SLIDER_MIN, max: SLIDER_MAX, step: 1 },
+  dehaze: { label: "去雾", min: SLIDER_MIN, max: SLIDER_MAX, step: 1 },
+  vignetteAmount: { label: "晕影数量", min: SLIDER_MIN, max: SLIDER_MAX, step: 1 },
+  vignetteMidpoint: { label: "晕影中点", min: SLIDER_MIN, max: SLIDER_MAX, step: 1 },
+  grainAmount: { label: "颗粒数量", min: GRAIN_MIN, max: GRAIN_MAX, step: 1 },
 }
 
 export const ADJUSTMENT_GROUPS: AdjustmentGroupDef[] = [
@@ -46,5 +52,10 @@ export const ADJUSTMENT_GROUPS: AdjustmentGroupDef[] = [
     key: "color",
     label: "颜色",
     fields: ["temperature", "tint", "vibrance", "saturation"],
+  },
+  {
+    key: "effect",
+    label: "效果",
+    fields: ["dehaze", "vignetteAmount", "vignetteMidpoint", "grainAmount"],
   },
 ]

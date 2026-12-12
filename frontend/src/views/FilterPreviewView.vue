@@ -212,6 +212,7 @@ import {
   type AdjustmentField,
   type AdjustmentParams,
 } from "../lib/adjustments/types"
+import type { AdjustmentGroupDef } from "../lib/adjustments/groups"
 import type { Histogram } from "../lib/histogram"
 import {
   RESIZE_STEP,
@@ -628,7 +629,7 @@ function onResetField(f: AdjustmentField): void {
   resetField(f)
   applyAdjustments()
 }
-function onResetGroup(key: "light" | "color"): void {
+function onResetGroup(key: AdjustmentGroupDef["key"]): void {
   resetGroup(key)
   applyAdjustments()
 }

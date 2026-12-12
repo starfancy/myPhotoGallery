@@ -4,7 +4,9 @@
  * 与 color.ts 的 TS 参考实现逐阶段同构，常量必须保持逐值一致。
  * uniform 布局见 types.ts：u_params[0..9] =
  * exposure, contrast, highlights, shadows, whites, blacks,
- * temperature, tint, vibrance, saturation。
+ * temperature, tint, vibrance, saturation；
+ * u_params[10..13] = dehaze, vignetteAmount, vignetteMidpoint, grainAmount
+ * （Phase 3 扩槽，效果 stage 数学在后续任务接线，未接线前末四槽恒为 0）。
  * 后续 phase（曲线/清晰度/晕影/裁剪）在本文件追加 stage 并在 main 内接线，
  * 不改变已有下标。
  */
@@ -27,7 +29,7 @@ in vec2 v_uv;
 uniform sampler2D u_image;
 uniform sampler3D u_lut;
 uniform float u_mix;
-uniform float u_params[10];
+uniform float u_params[14];
 layout(location = 0) out vec4 fragColor;
 
 // 下标与 types.ts ADJUSTMENT_FIELDS 一一对应
