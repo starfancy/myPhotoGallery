@@ -52,7 +52,7 @@
 **Interfaces:**
 - Produces：`AdjustmentParams` 新增 `dehaze | vignetteAmount | vignetteMidpoint | grainAmount`（槽位 10–13）；`GRAIN_MIN=0`；groups 新增 `effect` 分组（key 联合类型扩为 `"light" | "color" | "effect"`）。
 
-- [ ] **Step 1: 先改测试跑红**
+- [x] **Step 1: 先改测试跑红**
 
 `adjustments-types.spec.ts` 中把字段顺序用例改为：
 
@@ -97,12 +97,12 @@
   })
 ```
 
-- [ ] **Step 2: 跑红**
+- [x] **Step 2: 跑红**
 
 Run: `cd frontend && npx vitest run src/tests/adjustments-types.spec.ts src/tests/adjustment-groups.spec.ts`
 Expected: FAIL（字段数/分组数不匹配）
 
-- [ ] **Step 3: 改 types.ts**
+- [x] **Step 3: 改 types.ts**
 
 ADJUSTMENT_FIELDS 末尾追加四项；新增 GRAIN 常量；DEFAULT_PARAMS 补四个 0：
 
@@ -134,7 +134,7 @@ export const GRAIN_MAX = 100
 
 DEFAULT_PARAMS 补：`dehaze: 0, vignetteAmount: 0, vignetteMidpoint: 0, grainAmount: 0`。文件头注释更新为「Phase 3：十四项」。
 
-- [ ] **Step 4: 改 groups.ts**
+- [x] **Step 4: 改 groups.ts**
 
 `AdjustmentGroupDef.key` 联合扩为 `"light" | "color" | "effect"`；FIELD_META 补：
 
@@ -155,7 +155,7 @@ import 中加入 GRAIN_MIN/GRAIN_MAX；ADJUSTMENT_GROUPS 追加：
   },
 ```
 
-- [ ] **Step 5: 跑绿并提交**
+- [x] **Step 5: 跑绿并提交**
 
 Run: `cd frontend && npx vitest run src/tests/adjustments-types.spec.ts src/tests/adjustment-groups.spec.ts && npx vue-tsc --noEmit`
 Expected: 全过、无类型错误（Record 要求 FIELD_META 覆盖全部 14 键）
@@ -183,7 +183,7 @@ git commit -m "feat(adjust): 参数扩槽至 14（去雾/晕影/颗粒）并新�
   - `buildCurveLut(points: CurvePoint[]): Uint8ClampedArray`（长度 256×4，RGBA 中 r=g=b=曲线字节、a=255）
   - `identityCurveLut(): Uint8ClampedArray`（第 i 纹素 rgb=i）
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 创建 `frontend/src/tests/adjustment-curve.spec.ts`：
 
@@ -283,12 +283,12 @@ describe("curve LUT baking", () => {
 })
 ```
 
-- [ ] **Step 2: 跑红**
+- [x] **Step 2: 跑红**
 
 Run: `cd frontend && npx vitest run src/tests/adjustment-curve.spec.ts`
 Expected: FAIL（模块不存在）
 
-- [ ] **Step 3: 实现 curve.ts**
+- [x] **Step 3: 实现 curve.ts**
 
 创建 `frontend/src/lib/adjustments/curve.ts`：
 
@@ -406,7 +406,7 @@ export function buildCurveLut(points: CurvePoint[]): Uint8ClampedArray {
 }
 ```
 
-- [ ] **Step 4: 跑绿并提交**
+- [x] **Step 4: 跑绿并提交**
 
 Run: `cd frontend && npx vitest run src/tests/adjustment-curve.spec.ts`
 Expected: 8 passed
@@ -433,7 +433,7 @@ git commit -m "feat(adjust): Fritsch-Carlson 单调三次曲线与 256 级 1D LU
   - `applyVignette(rgb, u, v, amount, midpoint): Rgb`
   - `grainHash21(x: number, y: number): number`（确定性 hash，0..1）、`grainDelta(x, y, amount): number`
 
-- [ ] **Step 1: 写失败测试（追加到 adjustments-color.spec.ts）**
+- [x] **Step 1: 写失败测试（追加到 adjustments-color.spec.ts）**
 
 ```ts
 import {
@@ -522,12 +522,12 @@ describe("grain reference math", () => {
 })
 ```
 
-- [ ] **Step 2: 跑红**
+- [x] **Step 2: 跑红**
 
 Run: `cd frontend && npx vitest run src/tests/adjustments-color.spec.ts`
 Expected: FAIL（导出不存在）
 
-- [ ] **Step 3: 在 color.ts 末尾追加实现**
+- [x] **Step 3: 在 color.ts 末尾追加实现**
 
 ```ts
 // ---- Phase 3：去雾/曲线查表/晕影/颗粒（与 shaderChunks 新阶段同构）----
@@ -590,7 +590,7 @@ export function grainDelta(x: number, y: number, amount: number): number {
 }
 ```
 
-- [ ] **Step 4: 跑绿并提交**
+- [x] **Step 4: 跑绿并提交**
 
 Run: `cd frontend && npx vitest run src/tests/adjustments-color.spec.ts`
 Expected: 原 14 + 新 11 全过
@@ -613,7 +613,7 @@ git commit -m "feat(adjust): 去雾/曲线查表/晕影/颗粒 TS 参考数学"
 - fragment 新增 `uniform sampler2D u_curve;`、`u_params[14]`、四个 P_ 下标常量（10–13）；main 阶段链变为：
   whiteBalance → exposure → toneZones → contrast → vibranceSaturation → **dehaze** → **curve** → 3D LUT mix → **vignette(v_uv)** → **grain(gl_FragCoord)** → dither → clamp。
 
-- [ ] **Step 1: 改测试跑红**
+- [x] **Step 1: 改测试跑红**
 
 `adjustments-shader.spec.ts` 中：
 - `uniform float u_params[10];` 断言改为 `u_params[14]`（锁步用例已与 ADJUSTMENT_FIELDS.length 绑定，无需另改）。
@@ -648,12 +648,12 @@ git commit -m "feat(adjust): 去雾/曲线查表/晕影/颗粒 TS 参考数学"
   })
 ```
 
-- [ ] **Step 2: 跑红**
+- [x] **Step 2: 跑红**
 
 Run: `cd frontend && npx vitest run src/tests/adjustments-shader.spec.ts`
 Expected: FAIL
 
-- [ ] **Step 3: 重写 FRAGMENT_BODY（保留全部旧 stage，插入新阶段）**
+- [x] **Step 3: 重写 FRAGMENT_BODY（保留全部旧 stage，插入新阶段）**
 
 把 shaderChunks.ts 的 `FRAGMENT_BODY` 整体替换为：
 
@@ -829,7 +829,7 @@ void main() {
 
 文件头注释同步更新 uniform 布局说明（14 槽、unit2 曲线）。
 
-- [ ] **Step 4: 跑绿并提交**
+- [x] **Step 4: 跑绿并提交**
 
 Run: `cd frontend && npx vitest run src/tests/adjustments-shader.spec.ts`
 Expected: 全过（含锁步用例自动适配 14）
@@ -852,7 +852,7 @@ git commit -m "feat(adjust): GLSL 接入去雾/曲线 1D LUT/晕影/颗粒四阶
 - Produces：`setCurve(lut: Uint8ClampedArray): void`（校验长度 256×4，上传 unit2）；构造时自动上传 `identityCurveLut()`；dispose 释放曲线纹理。
 - 纹理参数：CLAMP_TO_EDGE + LINEAR，internalformat RGBA8。
 
-- [ ] **Step 1: 写失败测试（追加到 adjust-renderer.spec.ts）**
+- [x] **Step 1: 写失败测试（追加到 adjust-renderer.spec.ts）**
 
 ```ts
   it("uploads an identity curve texture to unit 2 on construction", () => {
@@ -885,12 +885,12 @@ git commit -m "feat(adjust): GLSL 接入去雾/曲线 1D LUT/晕影/颗粒四阶
 
 （枚举值仅用于 fake 内区分调用；makeFakeGl 已含 texImage2D/createTexture/activeTexture/texParameteri，无需其他改动。）
 
-- [ ] **Step 2: 跑红**
+- [x] **Step 2: 跑红**
 
 Run: `cd frontend && npx vitest run src/tests/adjust-renderer.spec.ts`
 Expected: FAIL（setCurve 不存在/无 unit2 调用）
 
-- [ ] **Step 3: 实现 adjustRenderer.ts 改造**
+- [x] **Step 3: 实现 adjustRenderer.ts 改造**
 
 完整替换文件内容为：
 
@@ -1005,7 +1005,7 @@ export class AdjustRenderer extends LutRenderer {
 }
 ```
 
-- [ ] **Step 4: 跑绿、回归、类型检查**
+- [x] **Step 4: 跑绿、回归、类型检查**
 
 Run: `cd frontend && npx vitest run src/tests/adjust-renderer.spec.ts src/tests/lut-renderer.spec.ts && npx vue-tsc --noEmit`
 Expected: 新用例 + 既有全部通过、无类型错误
@@ -1022,12 +1022,12 @@ git commit -m "feat(adjust): AdjustRenderer 接入 1D 曲线纹理（unit2）与
 
 **Files:** 无新增（仅验证）
 
-- [ ] **Step 1: 前端全量 + 类型检查**
+- [x] **Step 1: 前端全量 + 类型检查**
 
 Run: `cd frontend && npx vitest run && npx vue-tsc --noEmit`
 Expected: 84 文件全绿（622 基线 + 本阶段新增约 25 个测试）、vue-tsc 0。
 
-- [ ] **Step 2: 人工核对恒等链（写进最终报告）**
+- [x] **Step 2: 人工核对恒等链（写进最终报告）**
 
 逐项确认并记录：
 1. DEFAULT_PARAMS（14 项全 0）下 dehaze/vignette/grain 三阶段数学恒等（乘 1/加 0），已有单测覆盖。
@@ -1035,7 +1035,7 @@ Expected: 84 文件全绿（622 基线 + 本阶段新增约 25 个测试）、vu
 3. 2B 全部视图测试在 14 槽下仍绿（DEFAULT_PARAMS 扩展为浅拷贝兼容）。
 4. 锁步测试保证 shader `u_params[14]` 与 ADJUSTMENT_FIELDS.length 永不失配。
 
-- [ ] **Step 3: Commit（若有仅文档/注释收尾）**
+- [x] **Step 3: Commit（若有仅文档/注释收尾）**
 
 无代码改动则跳过提交；若过程中产生计划文档同步，使用：
 
