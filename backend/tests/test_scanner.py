@@ -1,7 +1,9 @@
 import asyncio
 import hashlib
+import io
 import json
 import os
+import sys
 import threading
 import time
 from pathlib import Path
@@ -19,6 +21,7 @@ from myphoto.services.scanner import (
     _extract_exif_json,
     _process_file,
     _read_image_meta,
+    _read_raw_meta,
     _sha1_of,
 )
 
@@ -903,3 +906,100 @@ async def test_request_rescan_while_queued_does_not_redirty(env, monkeypatch):
             ).scalars()
         ]
     assert rels_b == ["b.jpg"]
+
+
+# ---------- RAW 元数据方向（fake rawpy，真实 RAW 不进 CI） ----------
+
+class _FakeRawSizes:
+    def __init__(self, width: int, height: int, flip: int = 0):
+        self.width = width
+        self.height = height
+        self.flip = flip
+
+
+class _FakeRaw:
+    def __init__(self, width, height, thumb=None, flip=0, thumb_raises=False):
+        self.sizes = _FakeRawSizes(width, height, flip)
+        self._thumb = thumb
+        self._thumb_raises = thumb_raises
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def extract_thumb(self):
+        if self._thumb_raises:
+            raise RuntimeError("no embedded thumb")
+        return self._thumb
+
+
+class _FakeRawPyModule:
+    """顶替 sys.modules['rawpy']：只提供 scanner 用到的 imread/ThumbFormat。"""
+
+    def __init__(self, raw):
+        import rawpy as _real  # 测试环境真实安装，仅借 ThumbFormat 枚举
+
+        self.ThumbFormat = _real.ThumbFormat
+        self._raw = raw
+
+    def imread(self, _path):
+        return self._raw
+
+
+def _embedded_jpeg_thumb(orientation: int | None, size=(4928, 3264)):
+    import rawpy
+
+    img = PILImage.new("RGB", size)
+    if orientation is not None:
+        exif = img.getexif()
+        exif[0x0112] = orientation
+        buf = io.BytesIO()
+        img.save(buf, "JPEG", exif=exif.tobytes())
+    else:
+        buf = io.BytesIO()
+        img.save(buf, "JPEG")
+    return type("Thumb", (), {"data": buf.getvalue(), "format": rawpy.ThumbFormat.JPEG})()
+
+
+def test_read_raw_meta_swaps_dims_for_portrait_orientation(tmp_path, monkeypatch):
+    # Pentax K-5 PEF 实测形态：raw.sizes 横版 4950x3284，内嵌 JPEG Orientation=8
+    fake = _FakeRaw(4950, 3284, thumb=_embedded_jpeg_thumb(8), flip=5)
+    monkeypatch.setitem(sys.modules, "rawpy", _FakeRawPyModule(fake))
+
+    w, h, taken_at, exif_json = _read_raw_meta(tmp_path / "IMGP9517.PEF")
+    assert (w, h) == (3284, 4950)  # 竖拍：入库宽高与转正后的解码像素同方向
+    assert json.loads(exif_json)["Orientation"] == 8
+
+
+def test_read_raw_meta_keeps_dims_for_upright_orientation(tmp_path, monkeypatch):
+    fake = _FakeRaw(4950, 3284, thumb=_embedded_jpeg_thumb(1), flip=1)
+    monkeypatch.setitem(sys.modules, "rawpy", _FakeRawPyModule(fake))
+
+    w, h, _taken, exif_json = _read_raw_meta(tmp_path / "landscape.PEF")
+    assert (w, h) == (4950, 3284)
+    assert json.loads(exif_json)["Orientation"] == 1
+
+
+def test_read_raw_meta_flip_fallback_without_thumb(tmp_path, monkeypatch):
+    # 无内嵌 JPEG：退回 LibRaw sizes.flip 判定，5/6 交换宽高
+    fake = _FakeRaw(4950, 3284, thumb_raises=True, flip=5)
+    monkeypatch.setitem(sys.modules, "rawpy", _FakeRawPyModule(fake))
+
+    w, h, taken_at, exif_json = _read_raw_meta(tmp_path / "no-thumb.DNG")
+    assert (w, h) == (3284, 4950)
+    assert taken_at is None and exif_json is None
+
+
+def test_read_raw_meta_flip_fallback_when_thumb_has_no_orientation(
+    tmp_path, monkeypatch
+):
+    # 内嵌 JPEG 存在但没写 Orientation：flip=6 仍应交换，与解码兜底路径一致
+    fake = _FakeRaw(4950, 3284, thumb=_embedded_jpeg_thumb(None), flip=6)
+    monkeypatch.setitem(sys.modules, "rawpy", _FakeRawPyModule(fake))
+
+    w, h, _taken, exif_json = _read_raw_meta(tmp_path / "no-orient.PEF")
+    assert (w, h) == (3284, 4950)
+    # 该内嵌 JPEG 无任何 EXIF 标签，白名单抽取结果为 None（既有约定）
+    assert exif_json is None

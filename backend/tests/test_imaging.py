@@ -64,12 +64,13 @@ def test_corrupt_file_raises_decode_error(tmp_path):
 # ---------- RAW（fake rawpy） ----------
 
 class _FakeRaw:
-    def __init__(self, post_rgb, thumb=None, thumb_raises=False):
+    def __init__(self, post_rgb, thumb=None, thumb_raises=False, flip=0):
         self._post = post_rgb
         self._thumb = thumb
         self._raises = thumb_raises
         self.sizes = type("Sizes", (), {
             "width": post_rgb.shape[1], "height": post_rgb.shape[0],
+            "flip": flip,
         })()
 
     def __enter__(self):
@@ -129,6 +130,40 @@ def test_raw_postprocess_fallback(tmp_path, rawpy_patch):
 
     im = load_pil_image(tmp_path / "a.orf", is_raw=True)
     assert im.mode == "RGB"
+    assert im.size == (45, 30)
+
+
+def test_raw_postprocess_fallback_rotates_by_flip(tmp_path, rawpy_patch):
+    # 无内嵌 JPEG 的竖拍 RAW：postprocess 输出传感器方向（横版）像素，
+    # sizes.flip=5（逆时针 90°）必须把兜底输出转正为竖版，与内嵌 JPEG
+    # 路径及 scanner 入库宽高保持同一不变量。
+    install_raw, _, _ = rawpy_patch
+    install_raw(
+        _FakeRaw(np.zeros((30, 45, 3), dtype=np.uint8), thumb_raises=True, flip=5)
+    )
+
+    im = load_pil_image(tmp_path / "a.pef", is_raw=True)
+    assert im.mode == "RGB"
+    assert im.size == (30, 45)  # 横版 45x30 逆时针 90° → 竖版 30x45
+
+
+def test_raw_postprocess_fallback_flip_six_rotates_clockwise(tmp_path, rawpy_patch):
+    install_raw, _, _ = rawpy_patch
+    install_raw(
+        _FakeRaw(np.zeros((30, 45, 3), dtype=np.uint8), thumb_raises=True, flip=6)
+    )
+
+    im = load_pil_image(tmp_path / "a.pef", is_raw=True)
+    assert im.size == (30, 45)  # 顺时针 90° 同样交换宽高
+
+
+def test_raw_postprocess_fallback_flip_zero_keeps_landscape(tmp_path, rawpy_patch):
+    install_raw, _, _ = rawpy_patch
+    install_raw(
+        _FakeRaw(np.zeros((30, 45, 3), dtype=np.uint8), thumb_raises=True, flip=0)
+    )
+
+    im = load_pil_image(tmp_path / "a.pef", is_raw=True)
     assert im.size == (45, 30)
 
 

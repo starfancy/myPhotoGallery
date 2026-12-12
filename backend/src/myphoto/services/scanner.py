@@ -675,10 +675,14 @@ def _read_raw_meta(path: Path) -> tuple[int, int, int | None, str | None]:
 
     exif_json: str | None = None
     taken_at: int | None = None
+    orientation: int | None = None
     with rawpy.imread(os.fspath(path)) as raw:
         sizes = raw.sizes
         width = int(sizes.width)
         height = int(sizes.height)
+        # LibRaw 方向标记（0/1=不旋转, 3=180°, 5=逆时针90°, 6=顺时针90°），
+        # 仅在内嵌 JPEG 缺 Orientation 时兜底使用
+        flip = int(getattr(sizes, "flip", 0) or 0)
         # 通过 rawpy 抽取内嵌 JPEG，再用 Pillow 读它的 EXIF。RAW 库本身没提供
         # 直接的 EXIF 结构化接口；内嵌 JPEG 是相机厂商写入的原始 EXIF 副本。
         try:
@@ -689,10 +693,17 @@ def _read_raw_meta(path: Path) -> tuple[int, int, int | None, str | None]:
         try:
             with PILImage.open(io.BytesIO(thumb.data)) as embedded:
                 embedded_exif = embedded.getexif()
+                orientation = embedded_exif.get(0x0112)
                 taken_at = _taken_at_from_exif(embedded_exif)
                 exif_json = _extract_exif_json(embedded_exif)
         except Exception:  # pragma: no cover - defensive: never break scan
             log.debug("could not read EXIF from embedded thumb of %s", path, exc_info=True)
+    # raw.sizes 是传感器原生方向（通常横版），竖拍只靠方向标记。必须与
+    # imaging.decode 的实际输出同方向：内嵌 JPEG 路径走 exif_transpose，
+    # demosaic 兜底路径按 sizes.flip 旋转，否则 DB 画幅与缩略图像素不一致，
+    # 前端灯箱/网格会把竖版拉伸成横版（2026-12 Pentax PEF 压扁事故）。
+    if orientation in (5, 6, 7, 8) or (orientation is None and flip in (5, 6)):
+        width, height = height, width
     return width, height, taken_at, exif_json
 
 
