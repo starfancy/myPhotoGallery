@@ -39,14 +39,25 @@
           </button>
         </div>
         <div class="fp-side-scroll">
-          <LutGroupList
-            v-if="sideTab === 'lut'"
-            :groups="groups"
-            :thumbs="thumbs"
-            :active-id="activeId"
-            :renderer-ready="rendererReady"
-            @pick="pick"
-          />
+          <template v-if="sideTab === 'lut'">
+            <div class="fp-lut-head">
+              <span>滤镜</span>
+              <button
+                type="button"
+                class="fp-lut-reset"
+                data-test="lut-reset"
+                :disabled="!lutDirty"
+                @click="resetLut"
+              >复位</button>
+            </div>
+            <LutGroupList
+              :groups="groups"
+              :thumbs="thumbs"
+              :active-id="activeId"
+              :renderer-ready="rendererReady"
+              @pick="pick"
+            />
+          </template>
           <template v-else>
             <HistogramPanel :histogram="histogram" />
             <AdjustPanel
@@ -66,7 +77,7 @@
         :class="{ active: sideDragging }"
         role="separator"
         tabindex="0"
-        aria-label="调节左侧滤镜栏宽度"
+        aria-label="调节左侧滤镜/调整栏宽度"
         aria-orientation="vertical"
         :aria-valuenow="sideAriaNow"
         :aria-valuemin="sideMin ?? 0"
@@ -103,11 +114,11 @@
         class="fp-side-toggle"
         :class="{ active: sideOpen }"
         data-test="side-toggle"
-        :title="sideOpen ? '收起左侧滤镜列表' : '左侧展开滤镜列表'"
-        :aria-label="sideOpen ? '收起左侧滤镜列表' : '左侧展开滤镜列表'"
+        :title="sideOpen ? '收起左侧滤镜/调整列表' : '左侧展开滤镜/调整列表'"
+        :aria-label="sideOpen ? '收起左侧滤镜/调整列表' : '左侧展开滤镜/调整列表'"
         :aria-pressed="sideOpen"
         @click="toggleSide"
-      >{{ sideOpen ? "▶ 收起" : "◀ 滤镜" }}</button>
+      >{{ sideOpen ? "▶ 收起" : "◀ 滤镜&调整" }}</button>
       <div class="fp-controls-center">
         <label class="fp-strength">
           强度
@@ -650,6 +661,17 @@ function pick(f: FilterEntry) {
   applyMix()
 }
 
+/** LUT 面板是否有可复位的状态（选中滤镜或非零强度）。 */
+const lutDirty = computed(() => activeId.value !== null || mixPct.value !== 0)
+
+/** LUT 复位：清除选中与强度，mix=0 时 LUT 贡献被完全绕过，画面回到原图。 */
+function resetLut(): void {
+  activeId.value = null
+  mixPct.value = 0
+  currentMix = 0
+  renderer?.render(0)
+}
+
 async function onDownload() {
   if (!renderer) return
   try {
@@ -938,6 +960,15 @@ async function renderThumbs() {
 .fp-side-tab.active {
   color: #fff; border-color: #3b82f6; background: #333;
 }
+.fp-lut-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 2px 2px 8px; color: #ccc; font-size: 13px;
+}
+.fp-lut-reset {
+  background: transparent; border: 1px solid #555; color: #ccc;
+  border-radius: 4px; padding: 2px 8px; font-size: 12px; cursor: pointer;
+}
+.fp-lut-reset:disabled { opacity: 0.4; cursor: default; }
 /* 手柄是 .fp-body 的 flex 兄弟项，位于侧栏滚动条右侧，不遮挡轨道 */
 .fp-side-handle {
   flex: none;

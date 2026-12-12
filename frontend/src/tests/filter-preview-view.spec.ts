@@ -297,6 +297,8 @@ describe("FilterPreviewView", () => {
     const sideBtn = w.find('[data-test="side-toggle"]')
     expect(sideBtn.exists()).toBe(true)
     expect(sideBtn.text()).toContain("◀")
+    // 侧栏现在同时承载滤镜与调整两个 tab
+    expect(sideBtn.text()).toContain("滤镜&调整")
     // v-show=false：元素在但 display:none
     expect(w.find("aside.fp-side").attributes("style")).toContain("display: none")
     expect(w.find("section.fp-strip").attributes("style")).toBeUndefined()
@@ -363,7 +365,7 @@ describe("FilterPreviewView", () => {
     expect(h.attributes("role")).toBe("separator")
     expect(h.attributes("aria-orientation")).toBe("vertical")
     expect(h.attributes("tabindex")).toBe("0")
-    expect(h.attributes("aria-label")).toBe("调节左侧滤镜栏宽度")
+    expect(h.attributes("aria-label")).toBe("调节左侧滤镜/调整栏宽度")
   })
 
   it("侧栏键盘调宽：→/← 步进、Home 最窄、End 半屏并钳制", async () => {
@@ -510,6 +512,65 @@ describe("FilterPreviewView", () => {
     await w.findAll('[data-test="side-tab"]')[0].trigger("click")
     await flushPromises()
     expect(w.find(".fp-group").exists()).toBe(true)
+  })
+
+  it("LUT 复位：清除选中与强度并 render(0) 回到原图", async () => {
+    // 与相邻用例相同的内联补桩（前置用例的 unstubAllGlobals 会清文件级桩）
+    vi.stubGlobal("Image", class {
+      onload: (() => void) | null = null
+      set src(_url: string) {
+        queueMicrotask(() => {
+          ;(this as unknown as { width: number }).width = 1600
+          ;(this as unknown as { height: number }).height = 1000
+          this.onload?.()
+        })
+      }
+    })
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url === "/api/luts") {
+          return {
+            ok: true,
+            json: async (): Promise<unknown> => [
+              {
+                group: "synthetic",
+                items: [{ slug: "warm", label: "暖色调", sort_order: 0 }],
+              },
+            ],
+          }
+        }
+        if (url.includes("/cube")) {
+          return {
+            ok: true,
+            text: async (): Promise<string> => "LUT_3D_SIZE 1\n0.1 0.2 0.3",
+          }
+        }
+        return { ok: false, status: 404, text: async () => "", json: async () => ({}) }
+      }),
+    )
+    const w = mount(FilterPreviewView)
+    await flushPromises()
+    const r = instances()[0] as unknown as { render: ReturnType<typeof vi.fn> }
+    const resetBtn = () => w.get('[data-test="lut-reset"]')
+
+    // 无选中无强度：复位禁用
+    expect(resetBtn().attributes("disabled")).toBeDefined()
+
+    // 选一支 LUT：激活、强度自动到 100、复位解禁
+    await w.findAll("button.fp-thumb")[0].trigger("click")
+    await flushPromises()
+    expect(w.find(".fp-thumb.active").exists()).toBe(true)
+    expect(w.find(".fp-strength span").text()).toBe("100%")
+    expect(resetBtn().attributes("disabled")).toBeUndefined()
+
+    // 复位：render(0) 回原图、强度归零、无激活、按钮重新禁用
+    await resetBtn().trigger("click")
+    expect(r.render).toHaveBeenLastCalledWith(0)
+    expect(w.find(".fp-strength span").text()).toBe("0%")
+    expect(w.find(".fp-thumb.active").exists()).toBe(false)
+    expect(resetBtn().attributes("disabled")).toBeDefined()
+    vi.unstubAllGlobals()
   })
 
   it("滑块改值经 setAdjustments 进入主渲染器（rAF 合并）", async () => {
