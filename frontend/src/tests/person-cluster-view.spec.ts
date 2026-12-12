@@ -7,6 +7,17 @@ import PersonClusterView from "../views/PersonClusterView.vue"
 import JustifiedGrid from "../components/JustifiedGrid.vue"
 import { useAuthStore } from "../stores/auth"
 
+/** 捕获 IntersectionObserver 回调，测试里手动模拟哨兵进入视口。 */
+let ioCallback: ((entries: Array<{ isIntersecting: boolean }>) => void) | null = null
+class IOStub {
+  constructor(cb: typeof ioCallback) {
+    ioCallback = cb
+  }
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+
 beforeAll(() => {
   // jsdom 缺 ResizeObserver（JustifiedGrid 排版依赖）
   vi.stubGlobal("ResizeObserver", class {
@@ -14,6 +25,7 @@ beforeAll(() => {
     unobserve() {}
     disconnect() {}
   })
+  vi.stubGlobal("IntersectionObserver", IOStub)
 })
 
 const CLUSTERS = [
@@ -102,6 +114,8 @@ describe("PersonClusterView", () => {
       unobserve() {}
       disconnect() {}
     })
+    vi.stubGlobal("IntersectionObserver", IOStub)
+    ioCallback = null
     localStorage.clear()
   })
 
@@ -204,6 +218,56 @@ describe("PersonClusterView", () => {
     // 初始 1 次簇列表 + 删除收尾再拉 1 次（images 路径不以 bare clusters 结尾）
     const clusterCalls = calls.filter(([u]) => u.endsWith("/api/tags/clusters"))
     expect(clusterCalls.length).toBeGreaterThanOrEqual(2)
+  })
+
+  it("簇列表渲染窗口：初始只挂载首页，哨兵进入视口后逐页追加", async () => {
+    // 自造 200 个簇的接口，覆盖 mountView 的固定 mock
+    const manyClusters = Array.from({ length: 200 }, (_, i) => ({
+      cluster_id: `P${String(i + 1).padStart(4, "0")}`,
+      display_name: null,
+      sample_face_id: null,
+      image_count: 1,
+    }))
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      const u = String(input)
+      if (u.includes("/images")) return json(GROUP_RESPONSE)
+      if (u.includes("/api/tags/clusters")) return json(manyClusters)
+      return json({ error: { code: "not_found", message: "x" } }, 404)
+    })
+    vi.stubGlobal("fetch", fetchFn)
+    setActivePinia(createPinia())
+    useAuthStore().$patch({
+      user: { id: 1, username: "u", role: "admin", access_scope: "lan_only" },
+    })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: "/people", component: { template: "<div/>" } }],
+    })
+    await router.push("/people")
+    const w = mount(PersonClusterView, {
+      global: { plugins: [router], stubs: { ImageLightbox: LightboxStub } },
+    })
+    await flushPromises()
+    await flushPromises()
+
+    // 首页 80 行：DOM 里只有 80 个簇缩略图，而非全部 200 个
+    const faceThumbs = () =>
+      w.findAll("img").filter((im) => im.attributes("src")?.includes("/face.jpg"))
+    expect(faceThumbs().length).toBe(80)
+    expect(w.text()).toContain("剩余 120 个簇")
+
+    // 模拟哨兵滚入视口 → 追加一页
+    ioCallback!([{ isIntersecting: true }])
+    await flushPromises()
+    expect(faceThumbs().length).toBe(160)
+
+    // 再触发两次到顶后不再增长
+    ioCallback!([{ isIntersecting: true }])
+    await flushPromises()
+    ioCallback!([{ isIntersecting: true }])
+    await flushPromises()
+    expect(faceThumbs().length).toBe(200)
+    expect(w.text()).not.toContain("剩余")
   })
 
   it("灯箱 deleted 事件：摘除图片并关闭灯箱", async () => {
