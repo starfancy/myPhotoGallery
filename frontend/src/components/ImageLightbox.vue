@@ -14,6 +14,8 @@ import {
   drawHistogram,
   type Histogram,
 } from "../lib/histogram"
+// 可直接显示的原图格式正则单点来源：与编辑器导出/全尺寸分流共用同一口径
+import { DISPLAYABLE_ORIGINAL_RE } from "../lib/adjustments/editorUrls"
 import { formatDateTime } from "../utils/datetime"
 
 const props = defineProps<{
@@ -166,8 +168,6 @@ const THUMB_LONG_EDGE = 1600
 const PREFETCH_MAX_BYTES = 5 * 1024 * 1024
 /** 显示尺寸超过缩略图像素该比例才换图，留余量避免边界抖动 */
 const UPGRADE_RATIO = 1.05
-/** 浏览器可直接渲染的原图格式；RAW 与多数环境下的 HEIC 不在其中 */
-const DISPLAYABLE_ORIGINAL_RE = /\.(jpe?g|png|webp|gif)$/i
 
 /** 将幻灯片从缩略图切换为原图；新图加载完成前旧图继续显示。 */
 function upgradeToOriginal(slide: Slide) {
@@ -892,7 +892,9 @@ function open() {
           name: it.filename,
           image_id: String(it.id),
         })
-        window.open(`/filter-preview?${q}`, "_blank", "noopener")
+        // RAW 项带 raw=1，供 FilterPreviewView 走 /render 全尺寸渲染入口
+        if (it.is_raw) q.set("raw", "1")
+        window.open(`/filter-preview?${q.toString()}`, "_blank", "noopener")
       },
     })
     // "更多操作"折叠按钮——仅 admin 可见，点击在正下方弹出下拉菜单

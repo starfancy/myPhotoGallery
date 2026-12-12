@@ -105,6 +105,11 @@ const ITEMS = [
   },
 ]
 
+const RAW_ITEM = {
+  id: 2, sha1: "rawsha", filename: "IMG_0002.ORF",
+  width: 4000, height: 3000, size_bytes: 20_000_000, is_raw: true,
+}
+
 describe("lightbox filter-preview button", () => {
   beforeEach(() => {
     setActivePinia(createPinia())
@@ -136,5 +141,28 @@ describe("lightbox filter-preview button", () => {
       expect.stringContaining("name=IMG_0001.jpg"),
       "_blank", "noopener",
     )
+  })
+
+  it("appends raw=1 for RAW items and omits it for regular images", async () => {
+    mount(ImageLightbox, {
+      props: { items: [ITEMS[0] as any, RAW_ITEM as any] as any, startId: 1 },
+    })
+    await flushPromises()
+    const inst = instances[0]
+    const btn = inst.registered.find((r) => r.name === "filter-preview")!
+    const openSpy = window.open as unknown as ReturnType<typeof vi.fn>
+
+    inst.currIndex = 0
+    inst.currSlide = { data: inst.opts.dataSource[0] }
+    btn.onClick!()
+    const jpgUrl = openSpy.mock.calls.at(-1)![0] as string
+    expect(jpgUrl).not.toContain("raw=1")
+
+    inst.currIndex = 1
+    inst.currSlide = { data: inst.opts.dataSource[1] }
+    btn.onClick!()
+    const rawUrl = openSpy.mock.calls.at(-1)![0] as string
+    expect(rawUrl).toContain("raw=1")
+    expect(rawUrl).toContain("sha1=rawsha")
   })
 })
