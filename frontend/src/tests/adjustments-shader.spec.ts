@@ -1,4 +1,5 @@
 import { ADJUST_VERTEX_SHADER, buildAdjustFragmentShader } from "../lib/adjustments/shaderChunks"
+import { ADJUSTMENT_FIELDS } from "../lib/adjustments/types"
 
 describe("adjustment shader chunks", () => {
   const frag = buildAdjustFragmentShader()
@@ -36,9 +37,16 @@ describe("adjustment shader chunks", () => {
     expect(frag).toContain("0.7152")
     expect(frag).toContain("0.0722")
     expect(frag).toContain("0.15") // TEMP_GAIN / TINT_GAIN
+    expect(frag).toContain("0.05") // TEMP_GREEN
+    expect(frag).toContain("0.04") // TINT_CROSS
     expect(frag).toContain("0.35") // ZONE_STRENGTH
     expect(frag).toContain("0.25") // WHITE_BLACK_STRENGTH
     expect(frag).toContain("0.8")  // CONTRAST_GAIN
+  })
+
+  it("declares u_params with exactly as many slots as ADJUSTMENT_FIELDS", () => {
+    const match = frag.match(/u_params\[(\d+)\]/)!
+    expect(Number(match[1])).toBe(ADJUSTMENT_FIELDS.length)
   })
 
   it("dither is a deterministic coordinate hash bounded to +-0.5/255", () => {

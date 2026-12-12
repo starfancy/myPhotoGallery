@@ -1,8 +1,8 @@
 /**
  * 调色渲染器：继承 LutRenderer 的全部 GL 生命周期与 LUT 能力，
- * 仅替换 fragment shader 并增加 u_params  uniform 通道。
+ * 仅替换 fragment shader 并增加 u_params uniform 通道。
  *
- * 零参数（DEFAULT_PARAMS）时调整段恒等，画面等同父类 mix 通路；
+ * 零参数（DEFAULT_PARAMS）时调整段恒等；与父类的唯一输出差异是末级坐标抖动（dither），LUT mix 通路完全一致。
  * setImage/loadLut/render/exportJpeg/dispose/setViewport 签名全部继承不变。
  */
 import { LutRenderer } from "../lutRenderer"
@@ -24,11 +24,11 @@ export class AdjustRenderer extends LutRenderer {
     // 首次 render() 会随帧上传 this.params（默认零数组）。
   }
 
-  protected vertexSource(): string {
+  protected override vertexSource(): string {
     return ADJUST_VERTEX_SHADER
   }
 
-  protected fragmentSource(): string {
+  protected override fragmentSource(): string {
     return buildAdjustFragmentShader()
   }
 

@@ -42,6 +42,13 @@ describe("histogram RGBA bucketing", () => {
     expect(h.samples).toBe(4)
   })
 
+  it("rejects non-positive or non-integer stride", () => {
+    const data = new Uint8ClampedArray(4)
+    expect(() => computeHistogramFromRGBA(data, 1, 1, 0)).toThrow()
+    expect(() => computeHistogramFromRGBA(data, 1, 1, -1)).toThrow()
+    expect(() => computeHistogramFromRGBA(data, 1, 1, 1.5)).toThrow()
+  })
+
   it("computeHistogramFromCanvas reads the backing store via getImageData", () => {
     // 2x2 全 (1,2,3)，行主序 RGBA
     const data = new Uint8ClampedArray(2 * 2 * 4)

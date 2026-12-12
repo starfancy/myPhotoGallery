@@ -27,8 +27,11 @@ function makeFakeGl() {
     enableVertexAttribArray: vi.fn(),
     vertexAttribPointer: vi.fn(),
     getAttribLocation: vi.fn(() => 0),
-    // 每次查 uniform 返回可区分的占位对象
-    getUniformLocation: vi.fn(() => ({ loc: uniformSeq++ })),
+    // 每次查 uniform 返回可区分的占位对象；参数标注真实 WebGL 签名 (program, name)，
+    // 否则零参实现会让 mock.calls 被推断为 [] 元组，无法下标取查询名
+    getUniformLocation: vi.fn(
+      (_program: WebGLProgram, _name: string) => ({ loc: uniformSeq++ }),
+    ),
     activeTexture: vi.fn(),
     uniform1i: vi.fn(),
     uniform1f: vi.fn(),
@@ -70,6 +73,12 @@ describe("AdjustRenderer", () => {
     const frag = fragCalls.find((s) => s.includes("sampler3D"))!
     expect(frag).toMatch(/precision\s+mediump\s+sampler3D;/)
     expect(frag).toContain("u_params[10]")
+  })
+
+  it("queries the u_params uniform location by the exact shader name", () => {
+    const { gl } = makeRenderer()
+    const names = gl.getUniformLocation.mock.calls.map((c) => c[1])
+    expect(names).toContain("u_params")
   })
 
   it("uploads default zero params on the first render without setAdjustments", () => {

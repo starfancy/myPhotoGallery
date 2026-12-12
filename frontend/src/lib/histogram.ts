@@ -1,9 +1,11 @@
 /**
- * 前端直方图计算：给定图片 URL，返回 RGB 三通道各 256 桶的分布。
+ * 前端直方图计算，三个入口共用同一套 RGB 三通道各 256 桶分桶内核：
+ * - computeHistogramFromUrl：URL 入口，加载 <img> → offscreen canvas → drawImage → getImageData；
+ * - computeHistogramFromRGBA：对已解码 RGBA 缓冲分桶的纯函数，是另两个入口的公共内核；
+ * - computeHistogramFromCanvas：canvas 入口，读 backing store 的 ImageData。
  *
- * 采用方案：加载 <img> → offscreen canvas → drawImage → getImageData
- * → stride 采样累加。stride=4（水平/垂直方向每 4 像素采 1 个）对 512
- * 缩图约扫 4096 个采样点，肉眼看不出与全采样的差别，计算 <5ms。
+ * 采样方案：getImageData → stride 采样累加。stride=4（水平/垂直方向每 4 像素
+ * 采 1 个）对 512 缩图约扫 4096 个采样点，肉眼看不出与全采样的差别，计算 <5ms。
  *
  * 抽出为独立模块方便后续升级到 Web Worker：调用签名不变。
  */
@@ -57,6 +59,9 @@ export function computeHistogramFromRGBA(
   height: number,
   stride: number,
 ): Histogram {
+  if (!Number.isInteger(stride) || stride <= 0) {
+    throw new Error("stride must be a positive integer")
+  }
   const r = new Uint32Array(256)
   const g = new Uint32Array(256)
   const b = new Uint32Array(256)
