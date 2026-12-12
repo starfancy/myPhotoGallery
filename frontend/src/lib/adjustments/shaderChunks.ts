@@ -1,0 +1,137 @@
+/**
+ * 调色集成管线的 GLSL 源码。
+ *
+ * 与 color.ts 的 TS 参考实现逐阶段同构，常量必须保持逐值一致。
+ * uniform 布局见 types.ts：u_params[0..9] =
+ * exposure, contrast, highlights, shadows, whites, blacks,
+ * temperature, tint, vibrance, saturation。
+ * 后续 phase（曲线/清晰度/晕影/裁剪）在本文件追加 stage 并在 main 内接线，
+ * 不改变已有下标。
+ */
+
+export const ADJUST_VERTEX_SHADER = `#version 300 es
+in vec2 a_pos;
+out vec2 v_uv;
+void main() {
+  gl_Position = vec4(a_pos, 0.0, 1.0);
+  v_uv = a_pos * 0.5 + 0.5;
+}`
+
+const FRAGMENT_BODY = `#version 300 es
+precision mediump float;
+// GLSL ES 3.00：sampler 精度不继承 float 默认精度，必须单独声明
+precision mediump sampler2D;
+precision mediump sampler3D;
+
+in vec2 v_uv;
+uniform sampler2D u_image;
+uniform sampler3D u_lut;
+uniform float u_mix;
+uniform float u_params[10];
+layout(location = 0) out vec4 fragColor;
+
+// 下标与 types.ts ADJUSTMENT_FIELDS 一一对应
+const int P_EXPOSURE = 0;
+const int P_CONTRAST = 1;
+const int P_HIGHLIGHTS = 2;
+const int P_SHADOWS = 3;
+const int P_WHITES = 4;
+const int P_BLACKS = 5;
+const int P_TEMPERATURE = 6;
+const int P_TINT = 7;
+const int P_VIBRANCE = 8;
+const int P_SATURATION = 9;
+
+const vec3 LUMA_COEFF = vec3(0.2126, 0.7152, 0.0722);
+const float TEMP_GAIN = 0.15;
+const float TEMP_GREEN = 0.05;
+const float TINT_GAIN = 0.15;
+const float TINT_CROSS = 0.04;
+const float ZONE_STRENGTH = 0.35;
+const float WHITE_BLACK_STRENGTH = 0.25;
+const float CONTRAST_GAIN = 0.8;
+
+float lumaOf(vec3 c) {
+  return dot(c, LUMA_COEFF);
+}
+
+// 阶段 1：色温（负冷正暖）+ 色调（负绿正品）
+vec3 whiteBalance(vec3 c) {
+  float tk = u_params[P_TEMPERATURE] / 100.0;
+  float qk = u_params[P_TINT] / 100.0;
+  c.r *= 1.0 + TEMP_GAIN * tk + TINT_CROSS * qk;
+  c.g *= 1.0 - TEMP_GREEN * abs(tk) - TINT_GAIN * qk;
+  c.b *= 1.0 - TEMP_GAIN * tk + TINT_CROSS * qk;
+  return c;
+}
+
+// 阶段 2：曝光，EV → 2 的幂增益
+vec3 exposureStage(vec3 c) {
+  return c * exp2(u_params[P_EXPOSURE]);
+}
+
+// 阶段 3：高光/阴影/白色/黑色，亮度蒙版加性调整
+vec3 toneZones(vec3 c) {
+  float l = lumaOf(c);
+  float shadowMask = 1.0 - smoothstep(0.0, 0.5, l);
+  float highlightMask = smoothstep(0.5, 1.0, l);
+  float blackMask = 1.0 - smoothstep(0.0, 0.25, l);
+  float whiteMask = smoothstep(0.75, 1.0, l);
+  float delta =
+      u_params[P_SHADOWS] / 100.0 * ZONE_STRENGTH * shadowMask
+    + u_params[P_HIGHLIGHTS] / 100.0 * ZONE_STRENGTH * highlightMask
+    + u_params[P_BLACKS] / 100.0 * WHITE_BLACK_STRENGTH * blackMask
+    + u_params[P_WHITES] / 100.0 * WHITE_BLACK_STRENGTH * whiteMask;
+  return c + vec3(delta);
+}
+
+// 阶段 4：对比度，绕 0.5 枢轴
+vec3 contrastStage(vec3 c) {
+  float k = 1.0 + CONTRAST_GAIN * (u_params[P_CONTRAST] / 100.0);
+  return (c - 0.5) * k + 0.5;
+}
+
+// 阶段 5：自然饱和度（随彩度衰减）+ 饱和度（等比）
+vec3 vibranceSaturation(vec3 c) {
+  float l = lumaOf(c);
+  float currentChroma = max(max(c.r, c.g), c.b) - min(min(c.r, c.g), c.b);
+  float vibWeight = 1.0 - currentChroma;
+  float vibFactor = 1.0 + (u_params[P_VIBRANCE] / 100.0) * vibWeight;
+  c = vec3(l) + (c - vec3(l)) * vibFactor;
+
+  float l2 = lumaOf(c);
+  float satFactor = 1.0 + u_params[P_SATURATION] / 100.0;
+  c = vec3(l2) + (c - vec3(l2)) * satFactor;
+  return c;
+}
+
+// 输出抖动：基于像素坐标的确定性 hash，缓解 8-bit 色带（无时间种子）
+float hash21(vec2 p) {
+  return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+}
+vec3 dither(vec3 c) {
+  float h = hash21(gl_FragCoord.xy);
+  return c + (h - 0.5) / 255.0;
+}
+
+void main() {
+  vec4 src = texture(u_image, v_uv);
+  vec3 c = src.rgb;
+  c = whiteBalance(c);
+  c = exposureStage(c);
+  c = toneZones(c);
+  c = contrastStage(c);
+  c = vibranceSaturation(c);
+
+  // 3D LUT 阶段与 LutRenderer 完全一致：钳制后采样，按 u_mix 混合
+  vec3 graded = texture(u_lut, clamp(c, 0.0, 1.0)).rgb;
+  c = mix(c, graded, u_mix);
+
+  c = clamp(dither(c), 0.0, 1.0);
+  fragColor = vec4(c, 1.0);
+}`
+
+/** 组装完整 fragment shader；函数形式给后续 phase 预留扩展点。 */
+export function buildAdjustFragmentShader(): string {
+  return FRAGMENT_BODY
+}
