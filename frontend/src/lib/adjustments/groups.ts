@@ -38,7 +38,8 @@ export const FIELD_META: Record<AdjustmentField, FieldMeta> = {
   saturation: { label: "饱和度", min: SLIDER_MIN, max: SLIDER_MAX, step: 1 },
   dehaze: { label: "去雾", min: SLIDER_MIN, max: SLIDER_MAX, step: 1 },
   vignetteAmount: { label: "晕影数量", min: SLIDER_MIN, max: SLIDER_MAX, step: 1 },
-  vignetteMidpoint: { label: "晕影中点", min: SLIDER_MIN, max: SLIDER_MAX, step: 1 },
+  // 晕影中点量纲按 spec §7 为 0..100（无负值），不复用 SLIDER_MIN
+  vignetteMidpoint: { label: "晕影中点", min: 0, max: SLIDER_MAX, step: 1 },
   grainAmount: { label: "颗粒数量", min: GRAIN_MIN, max: GRAIN_MAX, step: 1 },
 }
 

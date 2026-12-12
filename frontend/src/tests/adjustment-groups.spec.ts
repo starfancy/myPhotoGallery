@@ -19,6 +19,8 @@ describe("adjustment group definitions", () => {
     ])
     expect(FIELD_META.grainAmount).toMatchObject({ min: 0, max: 100, step: 1 })
     expect(FIELD_META.dehaze).toMatchObject({ min: -100, max: 100, step: 1 })
+    // 晕影中点量纲按 spec §7 为 0..100（非滑块通用的 -100..100）
+    expect(FIELD_META.vignetteMidpoint).toMatchObject({ min: 0, max: 100, step: 1 })
   })
 
   it("exposure uses EV range -2..2 step 0.01; sliders use -100..100 step 1", () => {
