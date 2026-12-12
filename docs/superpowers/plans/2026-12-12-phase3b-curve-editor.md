@@ -90,8 +90,9 @@ describe("curve point operations", () => {
   })
 
   it("clamps inserted x/y into 0..1", () => {
-    const next = addPoint(twoPoints(), { x: 2, y: -3 })
-    expect(next[1]).toEqual({ x: 1, y: 0 })
+    // 选在区间内部，避免钳到端点后被 CURVE_MIN_GAP 守卫拒绝（端点零距离）
+    const next = addPoint(twoPoints(), { x: 0.7, y: -3 })
+    expect(next[1]).toEqual({ x: 0.7, y: 0 })
   })
 
   it("rejects points closer than CURVE_MIN_GAP to a neighbor and returns the same array", () => {
@@ -112,7 +113,8 @@ describe("curve point operations", () => {
 
   it("movePoint clamps y to 0..1 and keeps x strictly between neighbors", () => {
     const src = addPoint(twoPoints(), { x: 0.5, y: 0.5 })
-    const next = movePoint(src, 1, 5, -5)
+    // x=-5 钳到邻点下界 0.005、y=5 钳到 1（参数顺序 x 在前 y 在后）
+    const next = movePoint(src, 1, -5, 5)
     expect(next[1].x).toBeLessThan(1)
     expect(next[1].x).toBeGreaterThan(0)
     expect(next[1].y).toBe(1) // y 钳到 1
