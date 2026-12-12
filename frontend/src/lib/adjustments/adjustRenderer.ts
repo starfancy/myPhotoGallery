@@ -16,6 +16,8 @@ import { ADJUST_VERTEX_SHADER, buildAdjustFragmentShader } from "./shaderChunks"
 export class AdjustRenderer extends LutRenderer {
   private uParams: WebGLUniformLocation | null
   private params: Float32Array = toUniformArray(DEFAULT_PARAMS)
+  // 最近一次 render 的 mix；readFrameRGBA 用它在同一同步任务内重渲一帧再读像素
+  private lastMix = 0
 
   constructor(canvas: HTMLCanvasElement) {
     super(canvas)
@@ -38,7 +40,23 @@ export class AdjustRenderer extends LutRenderer {
   }
 
   override render(mix: number): void {
+    this.lastMix = mix
     this.gl.uniform1fv(this.uParams, this.params)
     super.render(mix)
+  }
+
+  /**
+   * 读取当前画面的 RGBA 缓冲（供实时直方图）。
+   * 未开 preserveDrawingBuffer，合成后缓冲内容不保证存在，
+   * 因此先用最后一次 mix 重渲一帧，再在同一同步任务内 readPixels。
+   * WebGL 行序自下而上，直方图分桶/均值对行序不敏感，无需翻转。
+   */
+  readFrameRGBA(): Uint8ClampedArray {
+    this.render(this.lastMix)
+    const w = this.canvas.width
+    const h = this.canvas.height
+    const pixels = new Uint8Array(w * h * 4)
+    this.gl.readPixels(0, 0, w, h, this.gl.RGBA, this.gl.UNSIGNED_BYTE, pixels)
+    return new Uint8ClampedArray(pixels.buffer)
   }
 }

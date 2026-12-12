@@ -46,7 +46,11 @@ export class LutRenderer {
   private uLut: WebGLUniformLocation | null
   private uMix: WebGLUniformLocation | null
 
-  constructor(private canvas: HTMLCanvasElement) {
+  // 可见性偏离 brief（brief 写 protected）：readFrameRGBA 子类访问本可用 protected，
+  // 但 brief Step 5 的 histogramBridge 是类外自由函数、直接读 renderer.canvas.width/height，
+  // protected 会触发 TS2445；brief 自带测试的 mock 同样把 canvas 建模为公开字段。
+  // 故放宽为 public——仍是本任务唯一一处可见性改动，gl/prog 等保持 protected。
+  constructor(public canvas: HTMLCanvasElement) {
     const gl = canvas.getContext("webgl2")
     if (!gl) throw new Error("WebGL2 not available")
     this.gl = gl
