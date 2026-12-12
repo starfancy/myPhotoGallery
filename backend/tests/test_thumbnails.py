@@ -99,3 +99,94 @@ async def test_thumbnail_orientation_1_keeps_landscape(tmp_path):
     out = await gen.ensure("abc", 200, str(src), is_raw=False)
     with PILImage.open(out) as im:
         assert im.size[0] > im.size[1]  # 宽 > 高（横版）
+
+
+# ---------- 全尺寸 RAW 渲染缓存（ensure_full） ----------
+
+async def test_full_cache_path_layout(tmp_path):
+    gen = ThumbnailGenerator(tmp_path / "cache")
+    p = gen.full_cache_path("abcdef1234")
+    assert p.parts[-3:] == ("ab", "abcdef1234", "full.jpg")
+
+
+async def test_ensure_full_creates_cache(tmp_path, monkeypatch):
+    from myphoto.imaging import thumbnails as mod
+
+    def _fake_render(source, out):
+        out.parent.mkdir(parents=True, exist_ok=True)
+        _jpg(out, size=(320, 240))
+
+    monkeypatch.setattr(mod, "render_full_jpeg", _fake_render)
+    src = tmp_path / "a.orf"
+    src.write_bytes(b"fake-raw")
+    gen = ThumbnailGenerator(tmp_path / "cache")
+
+    out = await gen.ensure_full("rawsha", str(src), is_raw=True)
+    assert out.name == "full.jpg" and out.exists()
+
+
+async def test_ensure_full_is_idempotent_no_rerender(tmp_path, monkeypatch):
+    from myphoto.imaging import thumbnails as mod
+
+    calls = []
+
+    def _spy_render(source, out):
+        calls.append(source)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        _jpg(out)
+
+    monkeypatch.setattr(mod, "render_full_jpeg", _spy_render)
+    src = tmp_path / "a.orf"
+    src.write_bytes(b"fake-raw")
+    gen = ThumbnailGenerator(tmp_path / "cache")
+
+    p1 = await gen.ensure_full("rawsha", str(src), is_raw=True)
+    p2 = await gen.ensure_full("rawsha", str(src), is_raw=True)
+    assert p1 == p2
+    assert len(calls) == 1  # 第二次命中缓存，不重复渲染
+
+
+async def test_ensure_full_concurrent_requests_render_once(tmp_path, monkeypatch):
+    import asyncio
+    from myphoto.imaging import thumbnails as mod
+
+    calls = []
+
+    def _slow_render(source, out):
+        calls.append(source)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        _jpg(out)
+
+    monkeypatch.setattr(mod, "render_full_jpeg", _slow_render)
+    src = tmp_path / "a.orf"
+    src.write_bytes(b"fake-raw")
+    gen = ThumbnailGenerator(tmp_path / "cache")
+
+    results = await asyncio.gather(
+        gen.ensure_full("rawsha", str(src), is_raw=True),
+        gen.ensure_full("rawsha", str(src), is_raw=True),
+    )
+    assert results[0] == results[1]
+    assert len(calls) == 1  # per-key 锁合并并发首请求
+
+
+async def test_ensure_full_rejects_non_raw(tmp_path):
+    gen = ThumbnailGenerator(tmp_path / "cache")
+    with pytest.raises(ValueError):
+        await gen.ensure_full("sha", str(tmp_path / "a.jpg"), is_raw=False)
+
+
+async def test_ensure_full_wraps_decode_error_as_thumbnail_error(tmp_path, monkeypatch):
+    from myphoto.imaging import thumbnails as mod
+    from myphoto.imaging.decode import ImageDecodeError
+
+    def _boom(source, out):
+        raise ImageDecodeError("raw explode")
+
+    monkeypatch.setattr(mod, "render_full_jpeg", _boom)
+    src = tmp_path / "a.orf"
+    src.write_bytes(b"fake-raw")
+    gen = ThumbnailGenerator(tmp_path / "cache")
+
+    with pytest.raises(ThumbnailError):
+        await gen.ensure_full("rawsha", str(src), is_raw=True)
