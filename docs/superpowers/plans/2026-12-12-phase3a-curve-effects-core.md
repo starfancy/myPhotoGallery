@@ -1058,6 +1058,10 @@ git commit -m "docs: Phase 3A 计划回写实施偏离（如有）"
 - AdjustPanel 效果组（去雾/晕影数量/晕影中点/颗粒）接线；FilterPreviewView 持有 curvePoints 状态并在编辑后调 `renderer.setCurve(buildCurveLut(points))`。
 - 曲线复位（恢复 DEFAULT_CURVE_POINTS）与参数复位联动；实时直方图在新阶段下自动生效（readFrameRGBA 读的是最终帧）。
 
+## 实施偏离（终审修复波次）
+
+- **vignetteMidpoint 量纲以 spec 为准（用户裁定 2026-12-12）**：Task 1 Step 4 原文给 `vignetteMidpoint` 的 FIELD_META 套用 `SLIDER_MIN..SLIDER_MAX`（-100..100），但 spec §7（`docs/superpowers/specs/2026-12-12-frontend-adjustments-design.md` 第 198 行）声明 `vignetteMidpoint: number // 0 .. 100`。用户裁定 spec 优先，终审修复波次已将 FIELD_META.vignetteMidpoint 改为 `min: 0, max: SLIDER_MAX(100), step: 1`，并在 adjustment-groups.spec.ts 补 `toMatchObject({ min: 0, max: 100, step: 1 })` 断言。shader 公式 `mid = VIGNETTE_MID_BASE + (u_params[P_VIGNETTE_MIDPOINT] / 100.0) * VIGNETTE_MID_SPAN` 不变，0..100 输入恰好覆盖 0.55..0.80，符合 spec 意图；AdjustPanel 滑块 min/max 全部数据驱动自 FIELD_META，无其他硬编码 -100 的读取点。
+
 ## 自检备注（计划作者已核对）
 
 - spec §6.1 的 14 阶段中，3A 新增 8/9/12/13；阶段 10 清晰度（FBO）属 Phase 4、阶段 1 裁剪 UV 属 Phase 5，本计划不触碰。
