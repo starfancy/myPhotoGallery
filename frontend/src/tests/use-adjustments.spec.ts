@@ -1,6 +1,11 @@
 import { nextTick } from "vue"
 import { useAdjustments } from "../lib/adjustments/useAdjustments"
 import { DEFAULT_PARAMS } from "../lib/adjustments/types"
+import {
+  createDefaultCurveSet,
+  isDefaultCurveSet,
+  type CurveSet,
+} from "../lib/adjustments/curve"
 
 describe("useAdjustments", () => {
   beforeEach(() => {
@@ -65,5 +70,67 @@ describe("useAdjustments", () => {
     expect(a.params.value).toEqual(DEFAULT_PARAMS)
     await nextTick()
     expect(a.dirty.value).toBe(false)
+  })
+
+  it("exposes a default CurveSet and stays clean until curves change", async () => {
+    const a = useAdjustments()
+    expect(isDefaultCurveSet(a.curves.value)).toBe(true)
+    expect(a.dirty.value).toBe(false)
+    const edited: CurveSet = {
+      ...createDefaultCurveSet(),
+      master: [{ x: 0, y: 0 }, { x: 1, y: 0.5 }],
+    }
+    a.curves.value = edited
+    await nextTick()
+    expect(a.dirty.value).toBe(true)
+  })
+
+  it("resetChannel restores one channel only", () => {
+    const a = useAdjustments()
+    a.curves.value = {
+      ...createDefaultCurveSet(),
+      master: [{ x: 0, y: 0 }, { x: 1, y: 0.5 }],
+      r: [{ x: 0, y: 0 }, { x: 1, y: 0.6 }],
+    }
+    a.resetChannel("master")
+    expect(a.curves.value.master).toEqual([{ x: 0, y: 0 }, { x: 1, y: 1 }])
+    expect(a.curves.value.r).toEqual([{ x: 0, y: 0 }, { x: 1, y: 0.6 }])
+  })
+
+  it("resetCurves restores every channel and clears dirty", async () => {
+    const a = useAdjustments()
+    a.curves.value = {
+      ...createDefaultCurveSet(),
+      b: [{ x: 0, y: 0 }, { x: 1, y: 0.2 }],
+    }
+    a.resetCurves()
+    expect(isDefaultCurveSet(a.curves.value)).toBe(true)
+    await nextTick()
+    expect(a.dirty.value).toBe(false)
+  })
+
+  it("resetAll restores both scalar params and curves", async () => {
+    const a = useAdjustments()
+    a.params.value.exposure = 1
+    a.curves.value = {
+      ...createDefaultCurveSet(),
+      master: [{ x: 0, y: 0 }, { x: 1, y: 0.5 }],
+    }
+    a.resetAll()
+    expect(a.params.value).toEqual(DEFAULT_PARAMS)
+    expect(isDefaultCurveSet(a.curves.value)).toBe(true)
+    await nextTick()
+    expect(a.dirty.value).toBe(false)
+  })
+
+  it("resetGroup('effect') zeroes the four effect fields and leaves other groups", () => {
+    const a = useAdjustments()
+    a.params.value.dehaze = 30
+    a.params.value.grainAmount = 20
+    a.params.value.exposure = 1
+    a.resetGroup("effect")
+    expect(a.params.value.dehaze).toBe(0)
+    expect(a.params.value.grainAmount).toBe(0)
+    expect(a.params.value.exposure).toBe(1) // 光效组不受影响
   })
 })

@@ -1,7 +1,7 @@
 /**
- * 调色参数的组件外状态：响应式参数、rAF 合并渲染调度与三级复位。
- * 组件只负责把滑块 input 写入 params.value 并调 scheduleRender(draw)，
- * 同一帧内的连续拖动只产生一次 GPU draw。
+ * 调色参数的组件外状态：响应式标量参数 + 四通道曲线、rAF 合并渲染调度与三级复位。
+ * 组件只负责把交互写入 params/curves 并调 scheduleRender(draw)，
+ * 同一帧内的连续拖动只产生一次 GPU draw。composable 不直接碰渲染器。
  */
 import { computed, ref } from "vue"
 import { ADJUSTMENT_GROUPS, type AdjustmentGroupDef } from "./groups"
@@ -11,11 +11,21 @@ import {
   type AdjustmentField,
   type AdjustmentParams,
 } from "./types"
+import {
+  createDefaultCurveSet,
+  isDefaultCurveSet,
+  DEFAULT_CURVE_POINTS,
+  type CurveChannel,
+  type CurveSet,
+} from "./curve"
 
 export function useAdjustments() {
   const params = ref<AdjustmentParams>({ ...DEFAULT_PARAMS })
-  const dirty = computed(() =>
-    ADJUSTMENT_FIELDS.some((f) => params.value[f] !== 0),
+  const curves = ref<CurveSet>(createDefaultCurveSet())
+  const dirty = computed(
+    () =>
+      ADJUSTMENT_FIELDS.some((f) => params.value[f] !== 0) ||
+      !isDefaultCurveSet(curves.value),
   )
 
   let frameId: number | null = null
@@ -37,8 +47,22 @@ export function useAdjustments() {
     for (const f of group.fields) params.value[f] = 0
   }
 
+  /** 单通道曲线回默认两点直线（独立数组）。 */
+  function resetChannel(ch: CurveChannel): void {
+    curves.value = {
+      ...curves.value,
+      [ch]: DEFAULT_CURVE_POINTS.map((p) => ({ ...p })),
+    }
+  }
+
+  /** 四通道曲线全部回默认。 */
+  function resetCurves(): void {
+    curves.value = createDefaultCurveSet()
+  }
+
   function resetAll(): void {
     params.value = { ...DEFAULT_PARAMS }
+    curves.value = createDefaultCurveSet()
   }
 
   /** 按住看原图等场景临时整体替换参数（恢复时由调用方自行保存旧值）。 */
@@ -48,11 +72,14 @@ export function useAdjustments() {
 
   return {
     params,
+    curves,
     dirty,
     scheduleRender,
     resetField,
     resetGroup,
     resetAll,
+    resetChannel,
+    resetCurves,
     replaceParams,
   }
 }
