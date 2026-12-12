@@ -5,6 +5,7 @@
 
 import asyncio
 import contextlib
+import json
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -657,6 +658,383 @@ async def test_cluster_faces_no_unassigned_is_noop_with_progress(env):
     stats = await cluster_faces(sm, progress_cb=lambda *a: calls.append(a))
     assert stats.assigned == 0 and stats.new_clusters == 0
     assert calls == []
+
+
+# ---------- 人脸质量门：rejected 行不参与聚类，refresh 只换 face 行 ----------
+
+
+async def _insert_face_with_status(sm, image_id: int, vec: np.ndarray, status: str):
+    from myphoto.services.tagging_jobs import _emb_to_bytes
+
+    async with sm() as s:
+        s.add(FaceEmbedding(
+            image_id=image_id, face_index=0,
+            embedding=_emb_to_bytes(vec), confidence=0.8,
+            cluster_id=None, quality_status=status,
+            model_version="w600k-mbf-v2-pose-gate", created_at=int(time.time()),
+        ))
+        await s.commit()
+
+
+async def test_cluster_faces_skips_rejected_faces(env):
+    """rejected 人脸即使 cluster_id 为 NULL 也不参与增量聚类。"""
+    from myphoto.services.tagging_jobs import cluster_faces
+
+    _root_dir, sm, root_id, _gallery_id = env
+    img = await _add_image(sm, root_id, "a.jpg")
+    await _insert_face(sm, img, _unit_vec(512, 0), cluster_id="P001")
+    async with sm() as s:
+        s.add(FaceCluster(cluster_id="P001", created_at=1, updated_at=1))
+        await s.commit()
+    await _insert_face_with_status(sm, img, _unit_vec(512, 99), "rejected:profile_yaw")
+
+    stats = await cluster_faces(sm)
+    assert stats.assigned == 0 and stats.new_clusters == 0
+    async with sm() as s:
+        rejected = (await s.execute(
+            select(FaceEmbedding).where(FaceEmbedding.quality_status != "ok")
+        )).scalar_one()
+        assert rejected.cluster_id is None
+
+
+async def test_reset_and_recluster_rebuilds_from_ok_faces_only(env):
+    """全量重建清空簇表后，只拿 ok 人脸重聚；rejected 行保持 NULL。"""
+    from myphoto.services.tagging_jobs import reset_and_recluster
+
+    _root_dir, sm, root_id, _gallery_id = env
+    img1 = await _add_image(sm, root_id, "a.jpg")
+    img2 = await _add_image(sm, root_id, "b.jpg")
+    same_vec = _unit_vec(512, 7)
+    await _insert_face(sm, img1, same_vec, cluster_id="P001")
+    await _insert_face(sm, img2, same_vec, cluster_id="P001")
+    await _insert_face_with_status(sm, img1, _unit_vec(512, 88), "rejected:non_real_face")
+    async with sm() as s:
+        s.add(FaceCluster(cluster_id="P001", created_at=1, updated_at=1))
+        await s.commit()
+
+    stats = await reset_and_recluster(sm)
+    assert stats.deleted_clusters == 1
+    assert stats.reset_faces == 2  # rejected 不计入
+    assert stats.new_clusters == 1
+    async with sm() as s:
+        rejected = (await s.execute(
+            select(FaceEmbedding).where(FaceEmbedding.quality_status != "ok")
+        )).scalar_one()
+        assert rejected.cluster_id is None
+        ok_rows = (await s.execute(
+            select(FaceEmbedding).where(FaceEmbedding.quality_status == "ok")
+        )).scalars().all()
+        assert {r.cluster_id for r in ok_rows} == {"P001"}
+
+
+async def test_refresh_faces_dry_run_does_not_touch_db(env):
+    from myphoto.services.tagging_jobs import refresh_faces
+
+    root_dir, sm, root_id, _gallery_id = env
+    img = await _add_image(sm, root_id, "a.jpg")
+    _jpg(root_dir / "a.jpg")
+    await _insert_face(sm, img, _unit_vec(512, 3))  # legacy v1 行
+
+    stats = await refresh_faces(sm, FakeTagger(FakeTagResult(person_count=1)), apply=False)
+    assert stats.applied is False
+    assert stats.total == 1 and stats.faces_after == 1
+    async with sm() as s:
+        row = (await s.execute(select(FaceEmbedding))).scalar_one()
+        assert row.model_version == "v1"  # 未被替换
+        assert (await s.execute(select(func.count()).select_from(ImageEmbedding))).scalar_one() == 0
+
+
+async def test_refresh_faces_apply_replaces_face_rows_and_tallies_rejected(env):
+    from myphoto.services.tagger import FACE_MODEL_VERSION, FaceResult
+    from myphoto.services.tagging_jobs import refresh_faces
+
+    root_dir, sm, root_id, _gallery_id = env
+    img = await _add_image(sm, root_id, "a.jpg")
+    _jpg(root_dir / "a.jpg")
+    await _insert_face(sm, img, _unit_vec(512, 3))
+
+    class RejectTagger(FakeTagger):
+        def tag(self, image):
+            return TagResult(
+                scene_major=None, scene_minor=None, scene_conf=0.5,
+                person_count=2, image_embedding=_unit_vec(512, 1),
+                faces=[
+                    FaceResult((0.1, 0.1, 0.6, 0.6), 0.9, _unit_vec(512, 1)),
+                    FaceResult(
+                        (0.2, 0.2, 0.7, 0.7), 0.6,
+                        np.zeros(512, dtype=np.float32),
+                        quality_status="rejected:vertical_structure",
+                    ),
+                ],
+            )
+
+    stats = await refresh_faces(sm, RejectTagger(), apply=True)
+    assert stats.applied is True
+    assert stats.faces_before == 1 and stats.faces_after == 2
+    assert stats.status_counts["ok"] == 1
+    assert stats.status_counts["rejected:vertical_structure"] == 1
+    assert stats.rejected == 1
+    async with sm() as s:
+        rows = (await s.execute(select(FaceEmbedding))).scalars().all()
+        assert len(rows) == 2
+        assert all(r.model_version == FACE_MODEL_VERSION for r in rows)
+        rejected = next(r for r in rows if r.quality_status != "ok")
+        assert rejected.cluster_id is None
+        # 只换 face 行：图像向量与场景标签不该被 refresh 触碰
+        assert (await s.execute(
+            select(func.count()).select_from(ImageEmbedding)
+        )).scalar_one() == 0
+
+
+# ---------- reapply_quality_gates（免模型存量重判定） ----------
+
+_KPS_REL = ((0.25, 0.25), (0.625, 0.25), (0.4375, 0.467), (0.30, 0.667), (0.575, 0.667))
+
+
+def _norm_face_geom(area_ratio: float):
+    """归一化空间的正面脸 (bbox, landmarks JSON)，与 face_quality 测试同构。"""
+    side = area_ratio ** 0.5
+    x, y = 0.3, 0.2
+    bbox = [x, y, x + side, y + side]
+    kps = [[x + rx * side, y + ry * side] for rx, ry in _KPS_REL]
+    return json.dumps(bbox), json.dumps(kps)
+
+
+async def _insert_gate_row(sm, image_id: int, *, area: float, conf: float,
+                           status: str, margin, cluster_id=None, landmarks=True):
+    from myphoto.services.tagging_jobs import _emb_to_bytes
+
+    bbox, kps = _norm_face_geom(area)
+    async with sm() as s:
+        s.add(FaceEmbedding(
+            image_id=image_id, face_index=0,
+            bbox=bbox, embedding=_emb_to_bytes(_unit_vec(512, 2)),
+            confidence=conf, cluster_id=cluster_id,
+            landmarks=kps if landmarks else None,
+            clip_margin=margin, quality_status=status,
+            model_version="w600k-mbf-v2-pose-gate", created_at=int(time.time()),
+        ))
+        await s.commit()
+
+
+async def test_reapply_gates_dry_run_does_not_write(env):
+    from myphoto.services.tagging_jobs import reapply_quality_gates
+
+    _root_dir, sm, root_id, _gid = env
+    img = await _add_image(sm, root_id, "a.jpg")
+    await _insert_gate_row(
+        sm, img, area=0.0002, conf=0.55, status="ok", margin=0.05,
+        cluster_id="P001",
+    )
+    stats = await reapply_quality_gates(sm, apply=False)
+    assert stats.newly_rejected == 1
+    async with sm() as s:
+        row = (await s.execute(select(FaceEmbedding))).scalar_one()
+        assert row.quality_status == "ok" and row.cluster_id == "P001"  # 未写库
+
+
+async def test_reapply_gates_apply_rejects_tiny_lowconf_and_detaches_cluster(env):
+    from myphoto.services.tagging_jobs import reapply_quality_gates
+
+    _root_dir, sm, root_id, _gid = env
+    img = await _add_image(sm, root_id, "a.jpg")
+    # 小且低置信 → 新规则拒绝；小但高置信 → 保留；大脸低置信 → 保留
+    await _insert_gate_row(sm, img, area=0.0002, conf=0.55, status="ok",
+                           margin=0.05, cluster_id="P001")
+    await _insert_gate_row(sm, img, area=0.0002, conf=0.80, status="ok", margin=0.05)
+    await _insert_gate_row(sm, img, area=0.01, conf=0.55, status="ok", margin=0.05)
+
+    stats = await reapply_quality_gates(sm, apply=True)
+    assert stats.newly_rejected == 1 and stats.newly_accepted == 0
+    assert stats.transitions[("ok", "rejected:tiny_lowconf")] == 1
+    async with sm() as s:
+        rows = (await s.execute(
+            select(FaceEmbedding).order_by(FaceEmbedding.id)
+        )).scalars().all()
+    # 插入顺序：小+低置信、小+高置信、大+低置信
+    tiny_lowconf, tiny_highconf, large_lowconf = rows
+    assert tiny_lowconf.quality_status == "rejected:tiny_lowconf"
+    assert tiny_lowconf.cluster_id is None
+    assert tiny_highconf.quality_status == "ok"
+    assert large_lowconf.quality_status == "ok"
+
+
+async def test_reapply_gates_skips_legacy_rows_without_landmarks(env):
+    from myphoto.services.tagging_jobs import reapply_quality_gates
+
+    _root_dir, sm, root_id, _gid = env
+    img = await _add_image(sm, root_id, "a.jpg")
+    await _insert_gate_row(sm, img, area=0.0002, conf=0.55, status="ok",
+                           margin=None, landmarks=False)
+    stats = await reapply_quality_gates(sm, apply=True)
+    assert stats.skipped_legacy == 1 and stats.newly_rejected == 0
+    async with sm() as s:
+        row = (await s.execute(select(FaceEmbedding))).scalar_one()
+        assert row.quality_status == "ok"
+
+
+async def test_reapply_gates_keeps_existing_rejections_stable(env):
+    from myphoto.services.tagging_jobs import reapply_quality_gates
+
+    _root_dir, sm, root_id, _gid = env
+    img = await _add_image(sm, root_id, "a.jpg")
+    # 已被语义门拒绝的行（margin 为负），重判结论必须逐位一致
+    await _insert_gate_row(sm, img, area=0.01, conf=0.9,
+                           status="rejected:non_real_face", margin=-0.05)
+    stats = await reapply_quality_gates(sm, apply=True)
+    assert stats.newly_rejected == 0
+    # transitions 记录全量矩阵（含未变化行），但不应出现任何状态迁移
+    assert all(old == new for old, new in stats.transitions)
+    async with sm() as s:
+        row = (await s.execute(select(FaceEmbedding))).scalar_one()
+        assert row.quality_status == "rejected:non_real_face"
+
+
+# ---------- find_merge_candidates / merge_clusters ----------
+
+async def test_find_merge_candidates_detects_high_centroid_pair(env):
+    from myphoto.services.tagging_jobs import find_merge_candidates
+
+    _root_dir, sm, root_id, _gid = env
+    img1 = await _add_image(sm, root_id, "a.jpg")
+    img2 = await _add_image(sm, root_id, "b.jpg")
+    img3 = await _add_image(sm, root_id, "c.jpg")
+    base = _unit_vec(512, 0)
+    # P001 与 P002 用几乎相同的向量（质心 sim≈1），P003 正交
+    await _insert_face(sm, img1, base, cluster_id="P001")
+    await _insert_face(sm, img2, base * 0.99 + _unit_vec(512, 1) * 0.14, cluster_id="P002")
+    await _insert_face(sm, img3, _unit_vec(512, 9), cluster_id="P003")
+    async with sm() as s:
+        now = int(time.time())
+        for cid in ("P001", "P002", "P003"):
+            s.add(FaceCluster(cluster_id=cid, created_at=now, updated_at=now))
+        await s.commit()
+
+    candidates = await find_merge_candidates(sm, threshold=0.75)
+    pairs = {(c.cluster_a, c.cluster_b) for c in candidates}
+    assert ("P001", "P002") in pairs
+    assert all("P003" not in (c.cluster_a, c.cluster_b) for c in candidates)
+    assert candidates[0].centroid_similarity >= 0.75
+
+
+async def test_merge_clusters_moves_faces_deletes_source_and_picks_sample(env):
+    from myphoto.services.tagging_jobs import merge_clusters
+
+    _root_dir, sm, root_id, _gid = env
+    img1 = await _add_image(sm, root_id, "a.jpg")
+    img2 = await _add_image(sm, root_id, "b.jpg")
+    await _insert_face(sm, img1, _unit_vec(512, 0), cluster_id="P001")
+    await _insert_face(sm, img2, _unit_vec(512, 1), cluster_id="P002")
+    async with sm() as s:
+        now = int(time.time())
+        s.add(FaceCluster(cluster_id="P001", display_name=None,
+                          sample_face_id=None, created_at=now, updated_at=now))
+        s.add(FaceCluster(cluster_id="P002", display_name="张三",
+                          sample_face_id=None, created_at=now, updated_at=now))
+        await s.commit()
+
+    stats = await merge_clusters(sm, "P002", "P001")
+    assert stats.moved_faces == 1 and stats.carried_name == "张三"
+    async with sm() as s:
+        assert await s.get(FaceCluster, "P002") is None
+        target = await s.get(FaceCluster, "P001")
+        assert target.display_name == "张三"
+        assert target.sample_face_id is not None
+        leftover = (await s.execute(
+            select(func.count())
+            .select_from(FaceEmbedding)
+            .where(FaceEmbedding.cluster_id == "P002")
+        )).scalar_one()
+        assert leftover == 0
+        in_target = (await s.execute(
+            select(func.count())
+            .select_from(FaceEmbedding)
+            .where(FaceEmbedding.cluster_id == "P001")
+        )).scalar_one()
+        assert in_target == 2
+
+
+async def test_merge_clusters_rejects_same_id_and_missing_cluster(env):
+    from myphoto.services.tagging_jobs import merge_clusters
+
+    _root_dir, sm, root_id, _gid = env
+    with pytest.raises(ValueError):
+        await merge_clusters(sm, "P001", "P001")
+    with pytest.raises(ValueError):
+        await merge_clusters(sm, "P998", "P999")
+
+
+# ---------- find_low_cohesion_clusters / dissolve_cluster ----------
+
+async def test_low_cohesion_audit_detects_chain_cluster_not_tight_one(env):
+    from myphoto.services.tagging_jobs import find_low_cohesion_clusters
+
+    _root_dir, sm, root_id, _gid = env
+    now = int(time.time())
+    async with sm() as s:
+        for cid in ("P001", "P002", "P003"):
+            s.add(FaceCluster(cluster_id=cid, created_at=now, updated_at=now))
+        await s.commit()
+
+    # P001：5 张几乎相同的脸（高内聚）；P002：5 张正交单位向量（噪声链）
+    tight = [_unit_vec(512, 0)] * 5
+    noisy = [_unit_vec(512, k) for k in range(10, 15)]
+    for k, vec in enumerate(tight):
+        img = await _add_image(sm, root_id, f"tight{k}.jpg")
+        await _insert_face(sm, img, vec, cluster_id="P001")
+    for k, vec in enumerate(noisy):
+        img = await _add_image(sm, root_id, f"noisy{k}.jpg")
+        await _insert_face(sm, img, vec, cluster_id="P002")
+
+    reports = await find_low_cohesion_clusters(sm, threshold=0.2, min_size=5)
+    bad_ids = {r.cluster_id for r in reports}
+    assert "P002" in bad_ids
+    assert "P001" not in bad_ids
+    assert all(r.pair_gt05 < 0.2 for r in reports)
+
+
+async def test_low_cohesion_audit_skips_small_clusters(env):
+    from myphoto.services.tagging_jobs import find_low_cohesion_clusters
+
+    _root_dir, sm, root_id, _gid = env
+    now = int(time.time())
+    async with sm() as s:
+        s.add(FaceCluster(cluster_id="P001", created_at=now, updated_at=now))
+        await s.commit()
+    for k in range(3):  # 低于 min_size=5
+        img = await _add_image(sm, root_id, f"x{k}.jpg")
+        await _insert_face(sm, img, _unit_vec(512, 100 + k), cluster_id="P001")
+    assert await find_low_cohesion_clusters(sm, min_size=5) == []
+
+
+async def test_dissolve_cluster_marks_faces_and_removes_cluster(env):
+    from myphoto.services.tagging_jobs import dissolve_cluster
+
+    _root_dir, sm, root_id, _gid = env
+    img1 = await _add_image(sm, root_id, "a.jpg")
+    img2 = await _add_image(sm, root_id, "b.jpg")
+    await _insert_face(sm, img1, _unit_vec(512, 0), cluster_id="P001")
+    await _insert_face(sm, img2, _unit_vec(512, 1), cluster_id="P001")
+    async with sm() as s:
+        s.add(FaceCluster(cluster_id="P001", created_at=int(time.time()),
+                          updated_at=int(time.time())))
+        await s.commit()
+
+    stats = await dissolve_cluster(sm, "P001")
+    assert stats.dissolved_faces == 2
+    async with sm() as s:
+        assert await s.get(FaceCluster, "P001") is None
+        rows = (await s.execute(select(FaceEmbedding))).scalars().all()
+        assert all(r.quality_status == "rejected:low_cohesion" for r in rows)
+        assert all(r.cluster_id is None for r in rows)
+
+
+async def test_dissolve_missing_cluster_raises(env):
+    from myphoto.services.tagging_jobs import dissolve_cluster
+
+    _root_dir, sm, _root_id, _gid = env
+    with pytest.raises(ValueError):
+        await dissolve_cluster(sm, "P999")
 
 
 # ---------- prune_orphan_clusters ----------

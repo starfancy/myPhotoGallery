@@ -35,6 +35,13 @@ _COLUMN_MIGRATIONS: dict[str, list[tuple[str, str]]] = {
         ("tagged_sha1", "TEXT"),
         ("tag_error", "TEXT"),
     ],
+    # 人脸质量门 v2：landmarks/clip_margin 可空；quality_status 带默认值，
+    # 旧库 ADD COLUMN 后既有人脸行自动落 'ok'（门控出现前的检测视同合格）。
+    "face_embeddings": [
+        ("landmarks", "TEXT"),
+        ("clip_margin", "REAL"),
+        ("quality_status", "TEXT NOT NULL DEFAULT 'ok'"),
+    ],
 }
 
 
@@ -82,6 +89,32 @@ async def _apply_index_migrations(engine: AsyncEngine) -> None:
                     continue
                 _log.info("migrate: CREATE INDEX %s ON %s", name, table)
                 await conn.exec_driver_sql(_INDEX_DDL[name])
+
+
+def backup_database(db_path, label: str):
+    """一致性在线备份（sqlite backup API，WAL 也能完整拷贝）。
+
+    命名沿用 db/ 下惯例：``<db>.bak-<label>-<unix_ts>``，返回备份路径。
+    同步 API，调用方（CLI）应在 worker 线程里跑，避免阻塞事件循环。
+    """
+    import sqlite3
+    import time
+    from pathlib import Path
+
+    db_path = Path(db_path)
+    out = db_path.with_name(
+        f"{db_path.name}.bak-{label}-{int(time.time())}"
+    )
+    src = sqlite3.connect(str(db_path))
+    try:
+        dst = sqlite3.connect(str(out))
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+    finally:
+        src.close()
+    return out
 
 
 async def make_engine(db_url: str) -> AsyncEngine:

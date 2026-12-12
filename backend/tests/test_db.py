@@ -59,3 +59,49 @@ async def test_timeline_index_created_and_idempotent(tmp_path):
         await make_sessionmaker(engine)  # 确保 engine 仍可用
     finally:
         await engine.dispose()
+
+
+async def test_face_embeddings_quality_columns_migrate_legacy_db(tmp_path):
+    """旧库 face_embeddings 缺质量门三列时，启动迁移自动补齐，
+    且 legacy 行的 quality_status 回填为 'ok'（门控出现前的检测视同合格）。"""
+    from myphoto.core.db import create_all
+    db_path = tmp_path / "face.db"
+    engine = await make_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+    try:
+        async with engine.begin() as conn:
+            # 手工造一张 v1 结构的旧表并写入一行
+            await conn.exec_driver_sql(
+                """
+                CREATE TABLE face_embeddings (
+                    id INTEGER PRIMARY KEY,
+                    image_id INTEGER NOT NULL,
+                    face_index INTEGER NOT NULL,
+                    bbox TEXT,
+                    embedding BLOB NOT NULL,
+                    confidence FLOAT NOT NULL,
+                    cluster_id TEXT,
+                    model_version TEXT NOT NULL,
+                    created_at INTEGER NOT NULL
+                )
+                """
+            )
+            await conn.exec_driver_sql(
+                "INSERT INTO face_embeddings (id, image_id, face_index, embedding, "
+                "confidence, model_version, created_at) VALUES "
+                "(1, 1, 0, x'', 0.7, 'w600k-mbf-v1', 0)"
+            )
+        await create_all(engine)
+        async with engine.connect() as conn:
+            cols = {
+                r[1]: r for r in (
+                    await conn.exec_driver_sql("PRAGMA table_info(face_embeddings)")
+                ).all()
+            }
+            assert {"landmarks", "clip_margin", "quality_status"} <= set(cols)
+            row = (await conn.exec_driver_sql(
+                "SELECT landmarks, clip_margin, quality_status "
+                "FROM face_embeddings WHERE id = 1"
+            )).one()
+            assert row[0] is None and row[1] is None and row[2] == "ok"
+    finally:
+        await engine.dispose()

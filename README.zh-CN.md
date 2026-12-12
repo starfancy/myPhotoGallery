@@ -152,6 +152,11 @@ myphoto --config /path/to/config.toml list
 - **人脸聚类**——SCRFD 检测人脸，ArcFace（`w600k_mbf`）生成 512 维
   向量，再以贪心余弦相似度把同一个人跨照片聚成簇。簇 ID 稳定
   （`P001`、……），可在人物页重命名，系统不会自动合并簇。
+- **人脸质量门**——三道门控剔除无法可靠识别的检测：关键点几何门剔除
+  大侧脸 / 背面 / 关键点坍缩（按 yaw 与垂直结构判定），超小弱检测门剔除
+  灯笼、杂物等极小物体误检（面积与置信度双条件，保留高置信小脸），
+  CLIP 语义门剔除雕像、壁画、玩偶、面具等非真人脸。被剔检测仍留库但不
+  参与聚类，人物页不会出现；阈值经全库探针与肉眼复核标定（详见设计文档 §10）。
 
 结果在界面中的入口：
 
@@ -187,6 +192,14 @@ myphoto tag run [--gallery G] [--folder 子路径] [--force] [--retry-failed]  #
 myphoto tag cluster                                             # 对未分配人脸做增量重新聚类
 myphoto tag relabel                                             # 基于已存向量重算场景标签（不跑视觉模型）
 myphoto tag gc [--include-named]                                # 清理孤儿人物簇
+myphoto tag face-refresh                                        # 质量门存量清洗：dry-run 查看逐状态统计（不写库）
+myphoto tag face-refresh --apply --recluster                    # 写库替换人脸行，备份后全量重建人物簇
+myphoto tag face-refresh --reapply-gates                        # 新门控规则免模型重判存量行（dry-run）
+myphoto tag face-refresh --reapply-gates --apply --recluster    # 写库重判并重建簇（先自动备份）
+myphoto tag merge-candidates                                    # 列出疑似同一人却被拆开的簇对（只读）
+myphoto tag merge 源簇 目标簇 [--apply]                          # 人工确认后合并两个簇（先自动备份）
+myphoto tag audit-clusters                                      # 列出链式聚合形成的低内聚垃圾簇（只读）
+myphoto tag dissolve 簇ID [--apply]                             # 人工确认后解散垃圾簇（先自动备份）
 ```
 
 ### 模型部署要求

@@ -120,6 +120,16 @@ class FaceEmbedding(Base):
     embedding: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     confidence: Mapped[float] = mapped_column(Float, nullable=False)
     cluster_id: Mapped[str | None] = mapped_column(String, nullable=True)  # "P001"，未分配时 NULL
+    # --- v2 人脸质量门（侧脸/背面/非真人脸剔除，详见 face_quality.py）---
+    # 5 关键点归一化 JSON "[[x,y],×5]"，与 bbox 同一套分数坐标约定；legacy 行 NULL。
+    landmarks: Mapped[str | None] = mapped_column(String, nullable=True)
+    # 真人 − 非真人 CLIP prompt 的 cosine margin；NULL = 未跑语义门。
+    clip_margin: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # "ok" 可参与聚类；"rejected:<reason>" 被门控剔除，cluster_id 恒 NULL。
+    # 迁移 DDL 带 DEFAULT 'ok'，legacy 行自动视为合格。
+    quality_status: Mapped[str] = mapped_column(
+        String, nullable=False, default="ok", server_default="ok",
+    )
     model_version: Mapped[str] = mapped_column(String, nullable=False)
     created_at: Mapped[int] = mapped_column(Integer, nullable=False)
     __table_args__ = (

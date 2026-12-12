@@ -282,3 +282,43 @@ def test_cluster_cover_interprets_legacy_and_normalized_bbox(client, monkeypatch
         r = c.get(f"/api/tags/clusters/{cluster_id}/face.jpg")
         assert r.status_code == 200
         assert boxes[-1] == want
+
+
+def test_rejected_faces_excluded_from_cluster_list_and_images(client):
+    """质量门剔除行即使挂着 cluster_id 也不计入簇照片数与簇内照片列表。"""
+    c, _gid, _rid = client
+    app = c.app
+
+    async def _add_rejected():
+        from sqlalchemy import select
+        from myphoto.core.models import FaceEmbedding, Folder, GalleryRoot, Image
+
+        async with app.state.sessionmaker() as s:
+            root = (await s.execute(select(GalleryRoot))).scalar_one()
+            folder = (await s.execute(
+                select(Folder).where(Folder.root_id == root.id, Folder.relative_path == "")
+            )).scalar_one()
+            img = Image(
+                root_id=root.id, folder_id=folder.id,
+                relative_path="statue.jpg", filename="statue.jpg", ext="jpg",
+                size_bytes=100, sha1="sha_statue", mtime=int(time.time()),
+                taken_at=1704067200, indexed_at=int(time.time()),
+            )
+            s.add(img)
+            await s.flush()
+            s.add(FaceEmbedding(
+                image_id=img.id, face_index=0, bbox="[0,0,10,10]",
+                embedding=b"\x00" * 20, confidence=0.6,
+                cluster_id="P001", quality_status="rejected:non_real_face",
+                model_version="w600k-mbf-v2-pose-gate", created_at=int(time.time()),
+            ))
+            await s.commit()
+
+    c.portal.call(_add_rejected)
+    body = c.get("/api/tags/clusters").json()
+    p001 = next(row for row in body if row["cluster_id"] == "P001")
+    assert p001["image_count"] == 2  # 剔除行不贡献照片数
+    images = c.get("/api/tags/clusters/P001/images").json()
+    names = {im["filename"] for g in images["groups"] for im in g["images"]}
+    assert "statue.jpg" not in names
+    assert images["total"] == 2

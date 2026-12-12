@@ -15,7 +15,14 @@ from myphoto.services.audit import write_audit
 from myphoto.core.config import load_or_init, resolve_config_path, resolve_models_dir
 from myphoto.core.db import create_all, make_engine, make_sessionmaker
 from myphoto.imaging.formats import classify
-from myphoto.core.models import Gallery, GalleryRoot, Image, User
+from myphoto.core.models import (
+    FaceCluster,
+    FaceEmbedding,
+    Gallery,
+    GalleryRoot,
+    Image,
+    User,
+)
 from myphoto.services.scanner import Scanner, _process_file
 from myphoto.core.schema_init import ensure_schema_and_admin
 from myphoto.core.security import hash_password
@@ -443,6 +450,11 @@ def tag_run_cmd(ctx, gallery, folder, force, retry_failed):
                 f"tagged={stats.tagged} failed={stats.failed} "
                 f"missing={stats.skipped_missing} (scanned={stats.total})"
             )
+            if stats.faces_rejected:
+                click.echo(
+                    f"人脸质量门剔除 {stats.faces_rejected} 张"
+                    "（侧脸/背面/非真人，已落库但不参与聚类）"
+                )
             if stats.total == 0:
                 n_failed = await count_failed(sm, gallery_id, folder)
                 if n_failed:
@@ -493,6 +505,322 @@ def tag_cluster_cmd(ctx):
             async with sm() as s:
                 await write_audit(s, "tag_cluster", None, "cli", target="all",
                                   detail=f"assigned={cs.assigned} new={cs.new_clusters}")
+                await s.commit()
+        finally:
+            await engine.dispose()
+
+    _run(_run_it())
+
+
+@tag_group.command("face-refresh")
+@click.option("--gallery", default=None, help="指定图库（默认全部）")
+@click.option("--folder", default=None, help="图库内文件夹前缀")
+@click.option("--apply", is_flag=True, default=False,
+              help="实际写库；默认 dry-run 只推理并打印逐状态统计")
+@click.option("--recluster", is_flag=True, default=False,
+              help="写库后全量重建人物簇（必须与 --apply 同用；--apply 已先自动备份）")
+@click.option("--limit", type=int, default=None, help="只处理前 N 张（调试用）")
+@click.option("--reapply-gates", is_flag=True, default=False,
+              help="不跑模型：用当前门控规则对已存 v2 人脸行重判状态（新增规则后免全库重打）")
+@click.pass_context
+def tag_face_refresh_cmd(ctx, gallery, folder, apply, recluster, limit, reapply_gates):
+    """对现有人脸图片重跑质量门管线，替换 face_embeddings（不碰场景标签）。"""
+
+    async def _run_it():
+        if recluster and not apply:
+            raise click.ClickException("--recluster 必须与 --apply 同用")
+        if reapply_gates and (gallery or folder or limit):
+            raise click.ClickException(
+                "--reapply-gates 处理全部人脸行，不与 --gallery/--folder/--limit 同用"
+            )
+        engine, sm, cfg = await _bootstrap(ctx.obj["config_path"])
+        try:
+            from myphoto.core.db import backup_database
+
+            # 任何写库之前先备份（sqlite online backup，WAL 也能一致拷贝），
+            # 不能等写完再备——中途失败时旧状态已无法回滚。
+            backup_path = None
+            if apply:
+                db_path = Path(cfg.data_dir) / "app.db"
+                backup_path = await asyncio.to_thread(
+                    backup_database, db_path, "face-refresh",
+                )
+                click.echo(f"已备份到 {backup_path}")
+
+            if reapply_gates:
+                from myphoto.services.tagging_jobs import (
+                    reapply_quality_gates,
+                    reset_and_recluster,
+                )
+
+                mode = "APPLY" if apply else "DRY-RUN（不写库，确认后加 --apply）"
+                click.echo(f"reapply-gates ({mode}) ...")
+                stats = await reapply_quality_gates(
+                    sm, apply=apply, progress_cb=_make_progress_echo(),
+                )
+                click.echo(
+                    f"legacy 跳过 {stats.skipped_legacy} 行；"
+                    f"新拒 {stats.newly_rejected}，新放行 {stats.newly_accepted}"
+                )
+                for (old, new), cnt in sorted(stats.transitions.items()):
+                    if old != new:
+                        click.echo(f"  {old:28s} -> {new:28s} {cnt}")
+                if not stats.newly_rejected and not stats.newly_accepted:
+                    click.echo("无状态变化，当前规则与库内判定一致。")
+                if apply and recluster:
+                    click.echo("开始全量重建聚类 ...")
+                    rc = await reset_and_recluster(
+                        sm, progress_cb=_make_progress_echo(),
+                    )
+                    click.echo(
+                        f"recluster: 删除旧簇 {rc.deleted_clusters} 个，"
+                        f"合格脸 {rc.reset_faces} 张，"
+                        f"assigned={rc.assigned} new_clusters={rc.new_clusters}"
+                    )
+                async with sm() as s:
+                    await write_audit(
+                        s, "tag_face_refresh", None, "cli",
+                        target="all:reapply-gates",
+                        detail=(
+                            f"apply={int(apply)} recluster={int(recluster)} "
+                            f"legacy_skipped={stats.skipped_legacy} "
+                            f"newly_rejected={stats.newly_rejected} "
+                            f"newly_accepted={stats.newly_accepted}"
+                            + (f" backup={backup_path.name}" if backup_path else "")
+                        ),
+                    )
+                    await s.commit()
+                return
+
+            tagger, reason = _build_tagger(cfg, ctx.obj["config_path"])
+            if tagger is None:
+                raise click.ClickException(f"tagger 不可用：{reason}")
+            from myphoto.services.tagging_jobs import (
+                refresh_faces,
+                reset_and_recluster,
+            )
+
+            async with sm() as s:
+                gallery_id = await _gallery_id_by_name(s, gallery) if gallery else None
+
+            mode = "APPLY" if apply else "DRY-RUN（不写库，确认后加 --apply）"
+            click.echo(f"face-refresh ({mode}) ...")
+            stats = await refresh_faces(
+                sm, tagger,
+                gallery_id=gallery_id, folder=folder,
+                apply=apply, limit=limit,
+                progress_cb=_make_progress_echo(),
+            )
+            click.echo(
+                f"images: total={stats.total} missing={stats.missing} "
+                f"failed={stats.failed}"
+            )
+            click.echo(
+                f"faces: before={stats.faces_before} after={stats.faces_after} "
+                f"rejected={stats.rejected}"
+            )
+            for status in sorted(stats.status_counts):
+                n = stats.status_counts[status]
+                click.echo(f"  {status:28s} {n}")
+
+            if apply and recluster:
+                click.echo("开始全量重建聚类 ...")
+                recluster_stats = await reset_and_recluster(
+                    sm, progress_cb=_make_progress_echo(),
+                )
+                click.echo(
+                    f"recluster: 删除旧簇 {recluster_stats.deleted_clusters} 个，"
+                    f"合格脸 {recluster_stats.reset_faces} 张，"
+                    f"assigned={recluster_stats.assigned} "
+                    f"new_clusters={recluster_stats.new_clusters}"
+                )
+
+            async with sm() as s:
+                await write_audit(
+                    s, "tag_face_refresh", None, "cli",
+                    target=f"gallery:{gallery or 'all'}",
+                    detail=(
+                        f"apply={int(apply)} recluster={int(recluster)} "
+                        f"images={stats.total} faces_before={stats.faces_before} "
+                        f"faces_after={stats.faces_after} rejected={stats.rejected}"
+                        + (f" backup={backup_path.name}" if backup_path else "")
+                    ),
+                )
+                await s.commit()
+        finally:
+            await engine.dispose()
+
+    _run(_run_it())
+
+
+@tag_group.command("merge-candidates")
+@click.option("--threshold", type=float, default=0.75, show_default=True,
+              help="簇质心 cosine 相似度阈值；全库 P99 约 0.63，0.75 起为高精度区间")
+@click.option("--limit", type=int, default=50, show_default=True)
+@click.pass_context
+def tag_merge_candidates_cmd(ctx, threshold, limit):
+    """列出疑似同一人却被拆开的簇对（只读，不自动合并）。"""
+
+    async def _run_it():
+        engine, sm, _cfg = await _bootstrap(ctx.obj["config_path"])
+        try:
+            from myphoto.services.tagging_jobs import find_merge_candidates
+
+            candidates = await find_merge_candidates(
+                sm, threshold=threshold, limit=limit,
+            )
+            if not candidates:
+                click.echo(f"没有质心相似度 >= {threshold} 的簇对。")
+                return
+            click.echo(f"{'簇A':>8} {'张数':>6} {'簇B':>8} {'张数':>6}  质心相似度")
+            for c in candidates:
+                click.echo(
+                    f"{c.cluster_a:>8} {c.size_a:>6} {c.cluster_b:>8} "
+                    f"{c.size_b:>6}  {c.centroid_similarity:.3f}"
+                )
+            click.echo(
+                "\n确认是同一人后，用 "
+                "`myphoto tag merge 源簇 目标簇 --apply` 显式合并（会先自动备份）。"
+            )
+        finally:
+            await engine.dispose()
+
+    _run(_run_it())
+
+
+@tag_group.command("audit-clusters")
+@click.option("--threshold", type=float, default=0.2, show_default=True,
+              help="簇内成员对 sim>0.5 比例低于该值判为低内聚；全库在 0.14 与 0.27 间有自然断层")
+@click.option("--min-size", type=int, default=5, show_default=True, help="簇规模下限，小簇无内聚统计意义")
+@click.pass_context
+def tag_audit_clusters_cmd(ctx, threshold, min_size):
+    """列出链式聚合形成的低内聚垃圾簇（只读，不自动解散）。"""
+
+    async def _run_it():
+        engine, sm, _cfg = await _bootstrap(ctx.obj["config_path"])
+        try:
+            from myphoto.services.tagging_jobs import find_low_cohesion_clusters
+
+            reports = await find_low_cohesion_clusters(
+                sm, threshold=threshold, min_size=min_size,
+            )
+            if not reports:
+                click.echo(f"没有 pair_gt05 < {threshold} 的低内聚簇。")
+                return
+            click.echo(f"{'簇':>8} {'张数':>5} {'pair>0.5':>9} {'sim中位':>8} {'低置信%':>8}")
+            for r in reports:
+                click.echo(
+                    f"{r.cluster_id:>8} {r.size:>5} {r.pair_gt05:>9.2f} "
+                    f"{r.pair_median:>8.3f} {r.low_conf_ratio:>8.2f}"
+                )
+            click.echo(
+                "\n肉眼确认是杂图后，用 "
+                "`myphoto tag dissolve 簇ID --apply` 逐个解散（会先自动备份）。"
+            )
+        finally:
+            await engine.dispose()
+
+    _run(_run_it())
+
+
+@tag_group.command("dissolve")
+@click.argument("cluster_id")
+@click.option("--apply", is_flag=True, default=False,
+              help="实际执行；默认 dry-run 只打印将要解散的人脸数")
+@click.pass_context
+def tag_dissolve_cmd(ctx, cluster_id, apply):
+    """解散低内聚簇 CLUSTER_ID：成员标记 rejected:low_cohesion 并删除簇行。"""
+
+    async def _run_it():
+        engine, sm, cfg = await _bootstrap(ctx.obj["config_path"])
+        try:
+            from myphoto.core.db import backup_database
+            from myphoto.services.tagging_jobs import dissolve_cluster
+
+            async with sm() as s:
+                cluster = await s.get(FaceCluster, cluster_id)
+                if cluster is None:
+                    raise click.ClickException(f"簇不存在：{cluster_id}")
+                n = (await s.execute(
+                    select(func.count())
+                    .select_from(FaceEmbedding)
+                    .where(FaceEmbedding.cluster_id == cluster_id)
+                    .where(FaceEmbedding.quality_status == "ok")
+                )).scalar_one()
+            click.echo(f"dry-run：将解散 {cluster_id}（{n} 张合格脸标记 rejected:low_cohesion）。")
+            if not apply:
+                click.echo("确认后加 --apply 执行（执行前自动备份数据库）。")
+                return
+
+            db_path = Path(cfg.data_dir) / "app.db"
+            backup_path = await asyncio.to_thread(backup_database, db_path, "tag-dissolve")
+            click.echo(f"已备份到 {backup_path}")
+            stats = await dissolve_cluster(sm, cluster_id)
+            click.echo(f"完成：{cluster_id} 已解散，{stats.dissolved_faces} 张脸标记为低内聚拒绝。")
+            async with sm() as s:
+                await write_audit(
+                    s, "tag_cluster_dissolve", None, "cli",
+                    target=cluster_id,
+                    detail=f"faces={stats.dissolved_faces} backup={backup_path.name}",
+                )
+                await s.commit()
+        finally:
+            await engine.dispose()
+
+    _run(_run_it())
+
+
+@tag_group.command("merge")
+@click.argument("source")
+@click.argument("target")
+@click.option("--apply", is_flag=True, default=False,
+              help="实际执行；默认 dry-run 只打印将要移动的人脸数")
+@click.pass_context
+def tag_merge_cmd(ctx, source, target, apply):
+    """把 SOURCE 簇的人脸并入 TARGET 簇并删除 SOURCE（显式人工合并，§8.3）。"""
+
+    async def _run_it():
+        engine, sm, cfg = await _bootstrap(ctx.obj["config_path"])
+        try:
+            from myphoto.core.db import backup_database
+            from myphoto.services.tagging_jobs import merge_clusters
+
+            async with sm() as s:
+                src = await s.get(FaceCluster, source)
+                tgt = await s.get(FaceCluster, target)
+                if src is None or tgt is None:
+                    raise click.ClickException(
+                        f"簇不存在：{source}={'存在' if src else '缺失'} "
+                        f"{target}={'存在' if tgt else '缺失'}"
+                    )
+                n_moved = (await s.execute(
+                    select(func.count())
+                    .select_from(FaceEmbedding)
+                    .where(FaceEmbedding.cluster_id == source)
+                    .where(FaceEmbedding.quality_status == "ok")
+                )).scalar_one()
+            click.echo(
+                f"dry-run：将把 {source}（{n_moved} 张合格脸）并入 {target}，"
+                f"然后删除 {source}。"
+            )
+            if not apply:
+                click.echo("确认后加 --apply 执行（执行前自动备份数据库）。")
+                return
+
+            db_path = Path(cfg.data_dir) / "app.db"
+            backup_path = await asyncio.to_thread(backup_database, db_path, "tag-merge")
+            click.echo(f"已备份到 {backup_path}")
+            stats = await merge_clusters(sm, source, target)
+            click.echo(
+                f"完成：移动 {stats.moved_faces} 张脸，新代表脸 id={stats.new_sample_face_id}"
+                + (f"，名字「{stats.carried_name}」已带到 {target}" if stats.carried_name else "")
+            )
+            async with sm() as s:
+                await write_audit(
+                    s, "tag_cluster_merge", None, "cli",
+                    target=f"{source}->{target}",
+                    detail=f"moved={stats.moved_faces} backup={backup_path.name}",
+                )
                 await s.commit()
         finally:
             await engine.dispose()

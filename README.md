@@ -166,6 +166,15 @@ nothing leaves the machine:
   clusters the same person across photos. Clusters get stable IDs
   (`P001`, …), can be renamed on the People page, and are not merged
   automatically.
+- **Face quality gate** — three filters drop detections that cannot identify
+  anyone reliably: a landmark geometry gate rejects extreme profiles,
+  back-of-head shots and collapsed keypoints (yaw + vertical-structure
+  checks), a tiny-low-confidence gate rejects minuscule object false
+  positives such as lanterns (area AND confidence conditions, keeping
+  high-confidence small faces), and a CLIP semantic gate rejects non-real
+  faces such as statues, murals, dolls and masks. Rejected detections stay in
+  the database but never enter clustering or the People page; thresholds were
+  calibrated with a library-wide probe and manual crop review (design doc §10).
 
 The results surface across the UI:
 
@@ -206,6 +215,14 @@ myphoto tag run [--gallery G] [--folder SUBPATH] [--force] [--retry-failed]  # t
 myphoto tag cluster                                             # incremental re-cluster of unassigned faces
 myphoto tag relabel                                             # re-derive scene tags from stored embeddings (no vision model runs)
 myphoto tag gc [--include-named]                                # delete orphaned person clusters
+myphoto tag face-refresh                                        # quality-gate backfill: dry-run status breakdown (no writes)
+myphoto tag face-refresh --apply --recluster                    # rewrite face rows, back up DB, then rebuild all clusters
+myphoto tag face-refresh --reapply-gates                        # re-judge stored rows with new gate rules, no models (dry-run)
+myphoto tag face-refresh --reapply-gates --apply --recluster    # apply re-judgement and rebuild clusters (backup first)
+myphoto tag merge-candidates                                    # list cluster pairs that may be the same person (read-only)
+myphoto tag merge SOURCE TARGET [--apply]                       # merge two clusters after manual review (backup first)
+myphoto tag audit-clusters                                      # list low-cohesion chain clusters (read-only)
+myphoto tag dissolve CLUSTER_ID [--apply]                       # dissolve a junk cluster after manual review (backup first)
 ```
 
 ### Model deployment requirements
