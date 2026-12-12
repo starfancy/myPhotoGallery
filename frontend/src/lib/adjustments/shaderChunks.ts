@@ -5,10 +5,11 @@
  * uniform 布局见 types.ts：u_params[0..9] =
  * exposure, contrast, highlights, shadows, whites, blacks,
  * temperature, tint, vibrance, saturation；
- * u_params[10..13] = dehaze, vignetteAmount, vignetteMidpoint, grainAmount
- * （Phase 3 扩槽，效果 stage 数学在后续任务接线，未接线前末四槽恒为 0）。
- * 后续 phase（曲线/清晰度/晕影/裁剪）在本文件追加 stage 并在 main 内接线，
- * 不改变已有下标。
+ * u_params[10..13] = dehaze, vignetteAmount, vignetteMidpoint, grainAmount。
+ * 采样器单元约定：unit0 = u_image，unit1 = u_lut（3D LUT），unit2 = u_curve（1D 曲线 LUT）。
+ * main 阶段链：whiteBalance → exposure → toneZones → contrast →
+ * vibranceSaturation → dehaze → curve → 3D LUT mix → vignette → grain → dither → clamp。
+ * 后续 phase（清晰度/裁剪等）在本文件追加 stage 并在 main 内接线，不改变已有下标。
  */
 
 export const ADJUST_VERTEX_SHADER = `#version 300 es
@@ -28,11 +29,12 @@ precision mediump sampler3D;
 in vec2 v_uv;
 uniform sampler2D u_image;
 uniform sampler3D u_lut;
+uniform sampler2D u_curve;
 uniform float u_mix;
 uniform float u_params[14];
 layout(location = 0) out vec4 fragColor;
 
-// 下标与 types.ts ADJUSTMENT_FIELDS 一一对应
+// 下标与 types.ts ADJUSTMENT_FIELDS 一一对应（10..13 为 Phase 3 追加）
 const int P_EXPOSURE = 0;
 const int P_CONTRAST = 1;
 const int P_HIGHLIGHTS = 2;
@@ -43,6 +45,10 @@ const int P_TEMPERATURE = 6;
 const int P_TINT = 7;
 const int P_VIBRANCE = 8;
 const int P_SATURATION = 9;
+const int P_DEHAZE = 10;
+const int P_VIGNETTE_AMOUNT = 11;
+const int P_VIGNETTE_MIDPOINT = 12;
+const int P_GRAIN_AMOUNT = 13;
 
 const vec3 LUMA_COEFF = vec3(0.2126, 0.7152, 0.0722);
 const float TEMP_GAIN = 0.15;
@@ -52,6 +58,12 @@ const float TINT_CROSS = 0.04;
 const float ZONE_STRENGTH = 0.35;
 const float WHITE_BLACK_STRENGTH = 0.25;
 const float CONTRAST_GAIN = 0.8;
+const float DEHAZE_CONTRAST = 0.5;
+const float DEHAZE_SAT = 0.4;
+const float DEHAZE_EV = 0.12;
+const float VIGNETTE_MID_BASE = 0.55;
+const float VIGNETTE_MID_SPAN = 0.25;
+const float GRAIN_MAX = 0.08;
 
 float lumaOf(vec3 c) {
   return dot(c, LUMA_COEFF);
@@ -107,10 +119,49 @@ vec3 vibranceSaturation(vec3 c) {
   return c;
 }
 
+// 阶段 8：去雾 = 微曝光 + 对比度 + 饱和度联合（零参数恒等）
+vec3 dehazeStage(vec3 c) {
+  float k = u_params[P_DEHAZE] / 100.0;
+  c *= exp2(DEHAZE_EV * k);
+  float ck = 1.0 + DEHAZE_CONTRAST * k;
+  c = (c - 0.5) * ck + 0.5;
+  float l = lumaOf(c);
+  float sk = 1.0 + DEHAZE_SAT * k;
+  c = vec3(l) + (c - vec3(l)) * sk;
+  return c;
+}
+
+// 阶段 9：主色调曲线，1D LUT 逐通道采样；纹理 CLAMP_TO_EDGE，越界安全
+vec3 curveStage(vec3 c) {
+  return vec3(
+    texture(u_curve, vec2(c.r, 0.5)).r,
+    texture(u_curve, vec2(c.g, 0.5)).g,
+    texture(u_curve, vec2(c.b, 0.5)).b
+  );
+}
+
+// 阶段 12：晕影，径向蒙版乘性压暗/提亮
+vec3 vignetteStage(vec2 uv, vec3 c) {
+  float amount = u_params[P_VIGNETTE_AMOUNT] / 100.0;
+  float mid = VIGNETTE_MID_BASE + (u_params[P_VIGNETTE_MIDPOINT] / 100.0) * VIGNETTE_MID_SPAN;
+  float d = distance(uv, vec2(0.5));
+  float mask = smoothstep(mid * 0.6, mid, d);
+  float factor = 1.0 - amount * mask;
+  return c * factor;
+}
+
 // 输出抖动：基于像素坐标的确定性 hash，缓解 8-bit 色带（无时间种子）
 float hash21(vec2 p) {
   return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
 }
+
+// 阶段 13：颗粒，坐标 hash 加性噪声，零量纲恒等，无时间种子保证导出可复现
+vec3 grainStage(vec2 fragCoord, vec3 c) {
+  float amount = u_params[P_GRAIN_AMOUNT] / 100.0;
+  float g = (hash21(fragCoord) - 0.5) * 2.0 * GRAIN_MAX * amount;
+  return c + vec3(g);
+}
+
 vec3 dither(vec3 c) {
   float h = hash21(gl_FragCoord.xy);
   return c + (h - 0.5) / 255.0;
@@ -124,11 +175,15 @@ void main() {
   c = toneZones(c);
   c = contrastStage(c);
   c = vibranceSaturation(c);
+  c = dehazeStage(c);
+  c = curveStage(c);
 
   // 3D LUT 阶段与 LutRenderer 完全一致：钳制后采样，按 u_mix 混合
   vec3 graded = texture(u_lut, clamp(c, 0.0, 1.0)).rgb;
   c = mix(c, graded, u_mix);
 
+  c = vignetteStage(v_uv, c);
+  c = grainStage(gl_FragCoord.xy, c);
   c = clamp(dither(c), 0.0, 1.0);
   fragColor = vec4(c, 1.0);
 }`

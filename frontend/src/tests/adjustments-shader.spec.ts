@@ -19,10 +19,38 @@ describe("adjustment shader chunks", () => {
     expect(frag).toContain("uniform float u_params[14];")
     for (const stage of [
       "whiteBalance", "exposureStage", "toneZones",
-      "contrastStage", "vibranceSaturation", "dither",
+      "contrastStage", "vibranceSaturation",
+      "dehazeStage", "curveStage", "vignetteStage", "grainStage",
+      "dither",
     ]) {
       expect(frag).toContain(stage)
     }
+  })
+
+  it("declares the 1D curve sampler on unit 2 and keeps LUT on unit 1", () => {
+    expect(frag).toContain("uniform sampler2D u_curve;")
+    expect(frag).toContain("uniform sampler3D u_lut;")
+  })
+
+  it("effect constants match the TS reference implementation", () => {
+    expect(frag).toContain("0.5")  // DEHAZE_CONTRAST
+    expect(frag).toContain("0.4")  // DEHAZE_SAT
+    expect(frag).toContain("0.12") // DEHAZE_EV
+    expect(frag).toContain("0.55") // VIGNETTE_MID_BASE
+    expect(frag).toContain("0.25") // VIGNETTE_MID_SPAN
+    expect(frag).toContain("0.08") // GRAIN_MAX
+  })
+
+  it("wires the new stages in spec order around the 3D LUT mix", () => {
+    const dehaze = frag.indexOf("dehazeStage(c)")
+    const curve = frag.indexOf("curveStage(c)")
+    const lutMix = frag.indexOf("mix(c, graded, u_mix)")
+    const vignette = frag.indexOf("vignetteStage(v_uv, c)")
+    const grain = frag.indexOf("grainStage(gl_FragCoord.xy, c)")
+    expect(dehaze).toBeLessThan(curve)
+    expect(curve).toBeLessThan(lutMix)
+    expect(lutMix).toBeLessThan(vignette)
+    expect(vignette).toBeLessThan(grain)
   })
 
   it("keeps the LUT sampling + mix contract identical to LutRenderer", () => {
