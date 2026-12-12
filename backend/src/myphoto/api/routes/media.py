@@ -128,3 +128,44 @@ async def get_image(
         )
 
     return FileResponse(src, media_type=media_type, headers=headers)
+
+
+@router.get("/image/{image_id}/render")
+async def render_raw_image(
+    image_id: int,
+    request: Request,
+    _user: User = Depends(current_user),
+):
+    """RAW 专用全尺寸 JPEG 渲染（普通格式的全尺寸走 /api/image/{id} 原字节）。"""
+    sm = request.app.state.sessionmaker
+    async with sm() as s:
+        img = await s.get(Image, image_id)
+        if img is None:
+            raise AppError("not_found", 404, "image not found")
+        if not img.is_raw:
+            # 前端只会对 is_raw 行调用；服务端仍强制校验，防止端点被滥用
+            raise AppError("bad_request", 400, "render endpoint only supports RAW images")
+        root = await s.get(GalleryRoot, img.root_id)
+        # 与 get_image 同一条鉴权链：viewer 未授权时 check_gallery_access 抛 404
+        await check_gallery_access(s, _user, root.gallery_id)
+    try:
+        src = resolve_within_root(root.absolute_path, img.relative_path)
+    except PathTraversalError:
+        raise AppError("path_invalid", 400, "invalid path")
+    if not src.exists():
+        raise AppError("not_found", 404, "image not found")
+
+    gen = request.app.state.thumbnails
+    try:
+        out = await gen.ensure_full(img.sha1, str(src), is_raw=True)
+    except ThumbnailError as exc:
+        raise AppError("internal_error", 500, f"render failed: {exc}") from exc
+    return FileResponse(
+        out,
+        media_type="image/jpeg",
+        headers={
+            # 渲染结果是源文件字节的纯函数，与缩略图同口径永久缓存
+            "Cache-Control": "public, max-age=31536000, immutable",
+            "ETag": img.sha1,
+        },
+    )

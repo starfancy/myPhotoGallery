@@ -6,6 +6,7 @@ import pytest
 from PIL import Image as PILImage
 from fastapi.testclient import TestClient
 
+from myphoto.imaging.decode import ImageDecodeError
 from myphoto.main import build_app
 
 
@@ -272,3 +273,153 @@ def test_image_admin_always_200(client_two_galleries):
 
     r = c.get(f"/api/image/{img_id_g2}")
     assert r.status_code == 200
+
+
+# ---- RAW 全尺寸渲染端点 GET /api/image/{id}/render ----
+
+
+async def _seed_raw(app, rid, filename="a.orf"):
+    """直接插一行 is_raw=1 的 Image（含必填 Folder），返回 image_id。
+
+    文件内容无所谓：路由测试 monkeypatch 掉 render_full_jpeg，不碰真实 rawpy。
+    根 Folder（relative_path=""）若已存在则复用：被 scanner 扫描过的 root 已建好
+    该行，重复插入会撞 folders(root_id, relative_path) 唯一约束。
+    """
+    from sqlalchemy import select as _s
+    from myphoto.core.models import Folder, GalleryRoot, Image
+
+    async with app.state.sessionmaker() as s:
+        root = await s.get(GalleryRoot, rid)
+        raw_path = Path(root.absolute_path) / filename
+        raw_path.write_bytes(b"fake-raw-bytes")
+        folder = (
+            await s.execute(
+                _s(Folder).where(
+                    Folder.root_id == rid, Folder.relative_path == "",
+                )
+            )
+        ).scalar_one_or_none()
+        if folder is None:
+            folder = Folder(
+                root_id=rid, relative_path="", name="",
+                image_count=1, descendant_count=1,
+            )
+            s.add(folder)
+            await s.flush()
+        img = Image(
+            root_id=rid,
+            folder_id=folder.id,
+            relative_path=filename,
+            filename=filename,
+            ext="orf",
+            size_bytes=raw_path.stat().st_size,
+            width=4000,
+            height=3000,
+            sha1=f"rawsha-{rid}",
+            mtime=int(time.time()),
+            is_raw=1,
+            indexed_at=int(time.time()),
+        )
+        s.add(img)
+        await s.commit()
+        await s.refresh(img)
+        return img.id
+
+
+@pytest.fixture
+def raw_env(tmp_path, capsys):
+    photos = tmp_path / "photos"
+    photos.mkdir(parents=True)
+    app = build_app(config_path=str(tmp_path / "config.toml"))
+    with TestClient(app) as c:
+        out = capsys.readouterr().out
+        pw = re.search(r"password=(\S+)", out).group(1)
+        c.post("/api/auth/login", json={"username": "admin", "password": pw})
+        rid = c.portal.call(_seed, app, photos)
+        raw_id = c.portal.call(_seed_raw, app, rid)
+        yield c, app, rid, raw_id
+
+
+def _patch_render(monkeypatch, spy=None):
+    from myphoto.imaging import thumbnails as mod
+
+    def _fake_render(source, out):
+        if spy is not None:
+            spy.append(source)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        _jpg(out, size=(320, 240))
+
+    monkeypatch.setattr(mod, "render_full_jpeg", _fake_render)
+
+
+def test_render_raw_returns_jpeg_with_immutable_headers(raw_env, monkeypatch):
+    c, _app, rid, raw_id = raw_env
+    _patch_render(monkeypatch)
+
+    r = c.get(f"/api/image/{raw_id}/render")
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "image/jpeg"
+    assert "immutable" in r.headers["cache-control"]
+    assert r.headers["etag"] == f"rawsha-{rid}"
+    # 响应体是合法 JPEG
+    from io import BytesIO
+    with PILImage.open(BytesIO(r.content)) as im:
+        assert im.format == "JPEG" and im.size == (320, 240)
+
+
+def test_render_raw_second_request_hits_cache(raw_env, monkeypatch):
+    c, _app, _rid, raw_id = raw_env
+    calls = []
+    _patch_render(monkeypatch, spy=calls)
+
+    assert c.get(f"/api/image/{raw_id}/render").status_code == 200
+    assert c.get(f"/api/image/{raw_id}/render").status_code == 200
+    assert len(calls) == 1  # 第二次命中 full.jpg 缓存
+
+
+def test_render_rejects_non_raw_with_400(env, monkeypatch):
+    c, iid, _sha1 = env
+    _patch_render(monkeypatch)
+    r = c.get(f"/api/image/{iid}/render")
+    assert r.status_code == 400
+    assert r.json()["error"]["code"] == "bad_request"
+
+
+def test_render_unknown_image_404(raw_env, monkeypatch):
+    c, *_ = raw_env
+    _patch_render(monkeypatch)
+    r = c.get("/api/image/999999/render")
+    assert r.status_code == 404
+    assert r.json()["error"]["code"] == "not_found"
+
+
+def test_render_viewer_unauthorized_gallery_404(
+    client_two_galleries, monkeypatch,
+):
+    c, app, g1, _g2, _r1, r2, _imgs = client_two_galleries
+    _patch_render(monkeypatch)
+    raw_id = c.portal.call(_seed_raw, app, r2)
+
+    # viewer 只授权 g1，无权访问 g2 的 RAW → 防枚举 404
+    c.portal.call(_add_viewer_with_galleries, app, "vraw", "vpw", [g1])
+    c.post("/api/auth/logout")
+    assert c.post(
+        "/api/auth/login", json={"username": "vraw", "password": "vpw"},
+    ).status_code == 200
+
+    r = c.get(f"/api/image/{raw_id}/render")
+    assert r.status_code == 404
+    assert r.json()["error"]["code"] == "not_found"
+
+
+def test_render_failure_returns_500(raw_env, monkeypatch):
+    c, _app, _rid, raw_id = raw_env
+    from myphoto.imaging import thumbnails as mod
+
+    def _boom(source, out):
+        raise ImageDecodeError("raw explode")
+
+    monkeypatch.setattr(mod, "render_full_jpeg", _boom)
+    r = c.get(f"/api/image/{raw_id}/render")
+    assert r.status_code == 500
+    assert r.json()["error"]["code"] == "internal_error"
