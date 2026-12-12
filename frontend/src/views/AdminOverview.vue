@@ -95,9 +95,9 @@
           </ul>
         </section>
 
-        <!-- P8: 缩略图缓存占用——按需统计（遍历可能涉及数万文件），导航入口已在头部菜单中 -->
+        <!-- P8: 图片缓存占用——按需统计（遍历可能涉及数万文件），导航入口已在头部菜单中 -->
         <section>
-          <h2 class="mb-2 text-sm font-medium text-ink-2">缩略图缓存</h2>
+          <h2 class="mb-2 text-sm font-medium text-ink-2">图片缓存</h2>
           <div data-testid="thumb-cache-row"
                class="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg bg-surface p-4 text-xs text-ink-2">
             <button v-if="!usage" type="button"
@@ -127,12 +127,12 @@
                     class="ml-auto inline-flex items-center rounded bg-surface-3 px-2 py-1 text-xs hover:bg-surface-4 disabled:opacity-50"
                     :disabled="purging || usageLoading"
                     @click="purgeThumbCache">
-              {{ purging ? "清理中..." : "清理缩略图缓存" }}
+              {{ purging ? "清理中..." : "清理图片缓存" }}
             </button>
             <span v-if="usageError" class="basis-full text-danger-text">{{ usageError }}</span>
             <span v-if="purgeError" class="basis-full text-danger-text">{{ purgeError }}</span>
             <span v-else-if="purgeDone" class="basis-full text-success">
-              已清理，缩略图将在下次浏览时自动重新生成
+              已清理，缓存图片将在下次浏览时自动重新生成
             </span>
           </div>
         </section>
@@ -250,7 +250,7 @@ async function loadStatus(silent = false) {
   schedulePoll()
 }
 
-// ---- 缩略图缓存：按需统计 + 清理 ----
+// ---- 图片缓存：按需统计 + 清理 ----
 // 只删服务端 .cache/thumbnails，不碰原图；下次浏览时按新代码懒重新生成。
 // 注意：浏览器对缩略图是 immutable 长缓存，清理后用户仍需硬刷新一次。
 const usage = ref<ThumbCache | null>(null)
@@ -274,7 +274,7 @@ async function loadUsage() {
 
 async function purgeThumbCache() {
   if (!window.confirm(
-    "确定清空缩略图缓存？\n\n不会删除任何原图；下次浏览照片时缩略图会自动重新生成（首次加载会稍慢）。",
+    "确定清空图片缓存？\n\n不会删除任何原图；下次浏览照片时缓存会自动重新生成（首次加载会稍慢）。",
   )) return
   purging.value = true
   purgeError.value = ""

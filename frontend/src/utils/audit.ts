@@ -22,7 +22,7 @@ export const AUDIT_ACTION_LABELS = {
   image_delete: "删除图片",
   image_restore: "恢复图片",
   trash_purge: "清理回收站",
-  thumb_cache_purge: "清理缩略图缓存",
+  thumb_cache_purge: "清理图片缓存",
   scan_start: "开始扫描",
   scan_finish: "完成扫描",
   scan_error: "扫描失败",
