@@ -7,6 +7,26 @@ vi.mock("vue-router", () => ({
   useRouter: () => ({ replace: vi.fn() }),
 }))
 
+// 主渲染器已是 AdjustRenderer：与 filter-preview-view.spec 同模式双 mock，
+// 否则真实 AdjustRenderer 构造会碰 jsdom 不存在的 GL 上下文而抛错
+vi.mock("../lib/adjustments/adjustRenderer", () => {
+  class MockRenderer {
+    static instances: MockRenderer[] = []
+    setImage = vi.fn()
+    setViewport = vi.fn()
+    loadLut = vi.fn()
+    setAdjustments = vi.fn()
+    readFrameRGBA = vi.fn(() => new Uint8ClampedArray(2 * 2 * 4))
+    render = vi.fn()
+    exportJpeg = vi.fn(async () => new Blob(["jpeg-bytes"], { type: "image/jpeg" }))
+    dispose = vi.fn()
+    canvas = { width: 2, height: 2 }
+    constructor(public canvasEl: HTMLCanvasElement) {
+      MockRenderer.instances.push(this)
+    }
+  }
+  return { AdjustRenderer: MockRenderer }
+})
 vi.mock("../lib/lutRenderer", () => {
   class MockRenderer {
     static instances: MockRenderer[] = []

@@ -7,11 +7,32 @@ vi.mock("vue-router", () => ({
   useRouter: () => ({ replace: vi.fn() }),
 }))
 
-// mock LutRenderer：构造时记录 canvas，方法都是 vi.fn。
+// mock AdjustRenderer：主渲染器；小样条仍 new LutRenderer（renderThumbs 内），
+// 其模块保留 mock 实现——renderThumbs 路径由 toDataURL 桩承接，
+// 本文件分别断言主渲染器（adjust）与小样渲染器（thumb）交互。
 // 类定义放在 factory 内部，避免 vi.mock 提升导致的 TDZ 问题。
-vi.mock("../lib/lutRenderer", () => {
+vi.mock("../lib/adjustments/adjustRenderer", () => {
   class MockRenderer {
     static instances: MockRenderer[] = []
+    setImage = vi.fn()
+    setViewport = vi.fn()
+    loadLut = vi.fn()
+    setAdjustments = vi.fn()
+    readFrameRGBA = vi.fn(() => new Uint8ClampedArray(2 * 2 * 4))
+    render = vi.fn()
+    exportJpeg = vi.fn(async () => new Blob(["x"], { type: "image/jpeg" }))
+    dispose = vi.fn()
+    // 2x2 小缓冲：150ms 直方图定时器触发 readHistogramFromGl 时不越界
+    canvas = { width: 2, height: 2 }
+    constructor(public canvasEl: HTMLCanvasElement) {
+      MockRenderer.instances.push(this)
+    }
+  }
+  return { AdjustRenderer: MockRenderer }
+})
+vi.mock("../lib/lutRenderer", () => {
+  class MockThumbRenderer {
+    static instances: MockThumbRenderer[] = []
     setImage = vi.fn()
     setViewport = vi.fn()
     loadLut = vi.fn()
@@ -19,10 +40,10 @@ vi.mock("../lib/lutRenderer", () => {
     exportJpeg = vi.fn(async () => new Blob(["x"], { type: "image/jpeg" }))
     dispose = vi.fn()
     constructor(public canvas: HTMLCanvasElement) {
-      MockRenderer.instances.push(this)
+      MockThumbRenderer.instances.push(this)
     }
   }
-  return { LutRenderer: MockRenderer }
+  return { LutRenderer: MockThumbRenderer }
 })
 
 // mock 图片加载：new Image() → 立即触发 onload
@@ -63,12 +84,16 @@ vi.stubGlobal(
 )
 
 import FilterPreviewView from "../views/FilterPreviewView.vue"
-const lutMod = await import("../lib/lutRenderer")
+const adjustMod = await import("../lib/adjustments/adjustRenderer")
+const thumbMod = await import("../lib/lutRenderer")
 
-type MockInstance = { setImage: ReturnType<typeof vi.fn> }
-function instances(): MockInstance[] {
-  return (lutMod.LutRenderer as unknown as { instances: MockInstance[] })
-    .instances
+// 主渲染器实例数组（AdjustRenderer mock）
+function instances(): any[] {
+  return (adjustMod.AdjustRenderer as unknown as { instances: any[] }).instances
+}
+// 小样渲染器实例数组（独立的 LutRenderer mock，不再与主渲染器混在一个数组）
+function thumbInstances(): any[] {
+  return (thumbMod.LutRenderer as unknown as { instances: any[] }).instances
 }
 
 describe("FilterPreviewView", () => {
@@ -77,7 +102,9 @@ describe("FilterPreviewView", () => {
     HTMLCanvasElement.prototype.toDataURL = () => "data:image/jpeg;base64,x"
   })
   beforeEach(() => {
+    // 两个 mock 的实例数组都要清空，避免跨用例拿到上一次挂载的残留渲染器
     instances().length = 0
+    thumbInstances().length = 0
   })
 
   it("loads image from /api/thumb/{sha1}?size=1600", async () => {
@@ -146,8 +173,8 @@ describe("FilterPreviewView", () => {
       mount(FilterPreviewView)
       await flushPromises()
       await flushPromises()
-      // 小样 renderer 是第二个实例（主 renderer 之后在 renderThumbs 中创建）
-      const thumb = instances()[1] as unknown as {
+      // 小样 renderer 是独立 LutRenderer mock 的首个实例（renderThumbs 中创建）
+      const thumb = thumbInstances()[0] as unknown as {
         setViewport: ReturnType<typeof vi.fn>
       }
       expect(thumb).toBeTruthy()
@@ -170,9 +197,10 @@ describe("FilterPreviewView", () => {
   })
 
   it("shows fallback when renderer constructor throws", async () => {
-    // spy 必须 restore：否则 lutMod.LutRenderer 被替换成无静态 instances 的
+    // 主渲染器现在是 AdjustRenderer：构造抛错时视图显示降级提示。
+    // spy 必须 restore：否则 adjustMod.AdjustRenderer 被替换成无静态 instances 的
     // 包装函数，会让后续用例 beforeEach 的 instances().length=0 抛错
-    const spy = vi.spyOn(lutMod, "LutRenderer").mockImplementationOnce(() => {
+    const spy = vi.spyOn(adjustMod, "AdjustRenderer").mockImplementationOnce(() => {
       throw new Error("WebGL2 not available")
     })
     try {
@@ -348,5 +376,99 @@ describe("FilterPreviewView", () => {
       csSpy.mockRestore()
       vi.unstubAllGlobals()
     }
+  })
+
+  it("侧栏提供滤镜/调整两个互斥 tab，默认停在滤镜", async () => {
+    const w = mount(FilterPreviewView)
+    await flushPromises()
+    const tabs = w.findAll('[data-test="side-tab"]')
+    expect(tabs.map((t) => t.text())).toEqual(["滤镜", "调整"])
+    expect(w.find(".adjust-panel").exists()).toBe(false)
+  })
+
+  it("切到调整 tab 后挂载 AdjustPanel，切回滤镜保留 LUT 列表", async () => {
+    // 前序「高度手柄」用例 finally 里的 unstubAllGlobals 会清掉文件级 Image/fetch 桩，
+    // 这里按文件级定义重新补齐，否则 onMounted 卡在图片加载、LUT 清单永远拉不到
+    vi.stubGlobal("Image", class {
+      onload: (() => void) | null = null
+      set src(_url: string) {
+        queueMicrotask(() => {
+          ;(this as unknown as { width: number }).width = 1600
+          ;(this as unknown as { height: number }).height = 1000
+          this.onload?.()
+        })
+      }
+    })
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url === "/api/luts") {
+          return {
+            ok: true,
+            json: async (): Promise<unknown> => [
+              {
+                group: "synthetic",
+                items: [{ slug: "warm", label: "暖色调", sort_order: 0 }],
+              },
+            ],
+          }
+        }
+        if (url.includes("/cube")) {
+          return {
+            ok: true,
+            text: async (): Promise<string> => "LUT_3D_SIZE 1\n0.1 0.2 0.3",
+          }
+        }
+        return { ok: false, status: 404, text: async (): Promise<string> => "", json: async (): Promise<unknown> => ({}) }
+      }),
+    )
+    const w = mount(FilterPreviewView)
+    await flushPromises()
+    await w.findAll('[data-test="side-tab"]')[1].trigger("click")
+    await flushPromises()
+    expect(w.findComponent({ name: "AdjustPanel" }).exists()).toBe(true)
+    expect(w.findComponent({ name: "HistogramPanel" }).exists()).toBe(true)
+    await w.findAll('[data-test="side-tab"]')[0].trigger("click")
+    await flushPromises()
+    expect(w.find(".fp-group").exists()).toBe(true)
+  })
+
+  it("滑块改值经 setAdjustments 进入主渲染器（rAF 合并）", async () => {
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      cb(0); return 1
+    })
+    const w = mount(FilterPreviewView)
+    await flushPromises()
+    await w.findAll('[data-test="side-tab"]')[1].trigger("click")
+    await flushPromises()
+    const exposure = w.findComponent({ name: "AdjustPanel" }).findAll('input[type="range"]')[0]
+    await exposure.setValue("1")
+    await flushPromises()
+    const r = instances()[0]
+    expect(r.setAdjustments).toHaveBeenCalled()
+    const last = r.setAdjustments.mock.calls.at(-1)[0]
+    expect(last.exposure).toBe(1)
+    vi.unstubAllGlobals()
+  })
+
+  it("全部复位把参数归零并重新渲染", async () => {
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      cb(0); return 1
+    })
+    const w = mount(FilterPreviewView)
+    await flushPromises()
+    await w.findAll('[data-test="side-tab"]')[1].trigger("click")
+    await flushPromises()
+    // VTU 对 disabled 元素的 trigger 是空操作：先把曝光拖到 1 使参数变脏，
+    // 「全部复位」按钮才会可用（isDirty），随后验证复位后的末次调用全零
+    const exposure = w.findComponent({ name: "AdjustPanel" }).findAll('input[type="range"]')[0]
+    await exposure.setValue("1")
+    await flushPromises()
+    await w.get('[data-test="reset-all"]').trigger("click")
+    await flushPromises()
+    const r = instances()[0]
+    const last = r.setAdjustments.mock.calls.at(-1)[0]
+    expect(Object.values(last).every((v) => v === 0)).toBe(true)
+    vi.unstubAllGlobals()
   })
 })

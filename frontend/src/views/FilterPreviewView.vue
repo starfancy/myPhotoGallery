@@ -22,9 +22,42 @@
         ref="sideEl"
         :style="sideStyle"
       >
-        <LutGroupList :groups="groups" :thumbs="thumbs"
-                      :active-id="activeId" :renderer-ready="rendererReady"
-                      @pick="pick" />
+        <div class="fp-side-tabs">
+          <button
+            v-for="t in ([
+              { key: 'lut', label: '滤镜' },
+              { key: 'adjust', label: '调整' },
+            ] as const)"
+            :key="t.key"
+            type="button"
+            class="fp-side-tab"
+            :class="{ active: sideTab === t.key }"
+            data-test="side-tab"
+            @click="sideTab = t.key"
+          >
+            {{ t.label }}
+          </button>
+        </div>
+        <div class="fp-side-scroll">
+          <LutGroupList
+            v-if="sideTab === 'lut'"
+            :groups="groups"
+            :thumbs="thumbs"
+            :active-id="activeId"
+            :renderer-ready="rendererReady"
+            @pick="pick"
+          />
+          <template v-else>
+            <HistogramPanel :histogram="histogram" />
+            <AdjustPanel
+              :model-value="adjustParams"
+              @update:modelValue="onAdjustUpdate"
+              @reset-field="onResetField"
+              @reset-group="onResetGroup"
+              @reset-all="onResetAll"
+            />
+          </template>
+        </div>
       </aside>
       <!-- 手柄作为 flex 兄弟项放在滚动容器外，位于滚动条右侧而非压在轨道上 -->
       <div
@@ -135,7 +168,19 @@ import LutGroupList, {
   type FilterEntry,
   type LutGroup,
 } from "../components/LutGroupList.vue"
+// 主渲染器是带调色段的 AdjustRenderer；LutRenderer 仅小样条 renderThumbs 离屏渲染使用
 import { LutRenderer } from "../lib/lutRenderer"
+import { AdjustRenderer } from "../lib/adjustments/adjustRenderer"
+import { useAdjustments } from "../lib/adjustments/useAdjustments"
+import AdjustPanel from "../components/editor/AdjustPanel.vue"
+import HistogramPanel from "../components/editor/HistogramPanel.vue"
+import { readHistogramFromGl } from "../lib/adjustments/histogramBridge"
+import {
+  DEFAULT_PARAMS,
+  type AdjustmentField,
+  type AdjustmentParams,
+} from "../lib/adjustments/types"
+import type { Histogram } from "../lib/histogram"
 import {
   RESIZE_STEP,
   clampHeight,
@@ -165,6 +210,24 @@ const mixPct = ref(0)
 const stripOpen = ref(true)
 const sideOpen = ref(false)
 const downloadingOriginal = ref(false)
+
+// ---- 编辑态：侧栏双 tab（滤镜/调整）+ 调色参数 + 实时直方图 ----
+const sideTab = ref<"lut" | "adjust">("lut")
+const {
+  params: adjustParams,
+  dirty: adjustDirty,
+  scheduleRender,
+  resetField,
+  resetGroup,
+  resetAll: resetAdjustments,
+  replaceParams,
+} = useAdjustments()
+const histogram = ref<Histogram | null>(null)
+let histogramTimer: number | null = null
+/** 卸载后置位：让挂起的 rAF/直方图 setTimeout 回调短路，避免卸载后操作已释放的 GL */
+let disposed = false
+/** 按住看原图期间暂存的调色参数，松开时整体恢复 */
+const heldParams = ref<AdjustmentParams>({ ...DEFAULT_PARAMS })
 
 // ---- 本地模式拖拽选图 ----
 const dragOver = ref(false)
@@ -353,7 +416,7 @@ function toggleStrip() {
   else { stripOpen.value = true; sideOpen.value = false }
 }
 
-let renderer: LutRenderer | null = null
+let renderer: AdjustRenderer | null = null
 let lastImg: HTMLImageElement | null = null
 let currentMix = 0
 let heldMix: number | null = null
@@ -362,6 +425,8 @@ const lutCache = new Map<string, LutData>()
 let cancelled = false
 onUnmounted(() => {
   cancelled = true
+  disposed = true
+  if (histogramTimer !== null) window.clearTimeout(histogramTimer)
   renderer?.dispose()
   renderer = null
 })
@@ -385,13 +450,61 @@ function applyMix() {
   renderer?.render(currentMix)
 }
 
+// ---- 调色接线：滑块 → rAF 合并 → setAdjustments + render，尾随 150ms 直方图 ----
+function applyAdjustments(): void {
+  // 卸载后可能仍有挂起的 rAF 回调在排队，短路避免操作已释放的 GL 上下文
+  if (disposed) return
+  renderer?.setAdjustments(adjustParams.value)
+  renderer?.render(currentMix)
+  scheduleHistogram()
+}
+
+function scheduleHistogram(): void {
+  if (disposed || sideTab.value !== "adjust" || !renderer) return
+  if (histogramTimer !== null) window.clearTimeout(histogramTimer)
+  // 150ms trailing：拖动期间最多约 7fps，独立 400 buffer 的设计在 2B 简化为
+  // 主画布 readPixels（1600 边长，stride=8 采样，成本可控）
+  histogramTimer = window.setTimeout(() => {
+    if (disposed || !renderer) return
+    // spec §10 降级：readPixels 失败时静默保留上一帧直方图，不炸主流程
+    try {
+      histogram.value = readHistogramFromGl(renderer, 8)
+    } catch (err) {
+      console.warn("histogram update failed", err)
+    }
+  }, 150)
+}
+
+function onAdjustUpdate(payload: { field: AdjustmentField; value: number }): void {
+  adjustParams.value[payload.field] = payload.value
+  scheduleRender(applyAdjustments)
+}
+function onResetField(f: AdjustmentField): void {
+  resetField(f)
+  applyAdjustments()
+}
+function onResetGroup(key: "light" | "color"): void {
+  resetGroup(key)
+  applyAdjustments()
+}
+function onResetAll(): void {
+  resetAdjustments()
+  applyAdjustments()
+}
+
 function holdStart() {
+  if (!renderer) return
   heldMix = currentMix
-  renderer?.render(0)
+  heldParams.value = { ...adjustParams.value }
+  // 同时绕过调色（恒等参数 DEFAULT_PARAMS）与 LUT（mix=0），展示未加工原图
+  renderer.setAdjustments({ ...DEFAULT_PARAMS })
+  renderer.render(0)
 }
 function holdEnd() {
-  if (heldMix === null) return
-  renderer?.render(heldMix)
+  if (heldMix === null || !renderer) return
+  // 完整恢复按住前的调色参数与 LUT 强度
+  renderer.setAdjustments(heldParams.value)
+  renderer.render(heldMix)
   heldMix = null
 }
 
@@ -542,7 +655,7 @@ onMounted(async () => {
   }
   // 1. 初始化渲染器（WebGL2 不可用 → 降级提示）
   try {
-    renderer = new LutRenderer(canvasEl.value!)
+    renderer = new AdjustRenderer(canvasEl.value!)
   } catch (err) {
     fallbackMsg.value = err instanceof Error ? err.message : "WebGL 初始化失败"
     return
@@ -659,6 +772,22 @@ async function renderThumbs() {
   overflow-y: auto;
   border-right: 1px solid #222;
   padding: 8px 12px;
+}
+/* tab 条钉在滚动区顶部，列表滚动时不随内容滚走（aside 自身承担滚动） */
+.fp-side-tabs {
+  position: sticky; top: -8px; z-index: 2;
+  display: flex; gap: 6px;
+  padding-bottom: 8px;
+  background: #111;
+}
+.fp-side-tab {
+  flex: 1; min-height: 30px;
+  background: #2a2a2a; color: #bbb;
+  border: 1px solid #444; border-radius: 6px;
+  font-size: 13px; cursor: pointer;
+}
+.fp-side-tab.active {
+  color: #fff; border-color: #3b82f6; background: #333;
 }
 /* 手柄是 .fp-body 的 flex 兄弟项，位于侧栏滚动条右侧，不遮挡轨道 */
 .fp-side-handle {
