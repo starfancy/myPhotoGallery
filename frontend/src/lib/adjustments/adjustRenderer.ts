@@ -1,9 +1,10 @@
 /**
  * 调色渲染器：继承 LutRenderer 的全部 GL 生命周期与 LUT 能力，
- * 仅替换 fragment shader 并增加 u_params uniform 通道。
+ * fragment shader 接入 T1 调整、效果阶段与 1D 曲线 LUT。
  *
- * 零参数（DEFAULT_PARAMS）时调整段恒等；与父类的唯一输出差异是末级坐标抖动（dither），LUT mix 通路完全一致。
- * setImage/loadLut/render/exportJpeg/dispose/setViewport 签名全部继承不变。
+ * 纹理单元：0=原图、1=3D LUT（父类管理）、2=1D 曲线（本类管理）。
+ * 零参数 + 恒等曲线时新增阶段全部透传；setImage/loadLut/exportJpeg/
+ * dispose/setViewport/readFrameRGBA 签名保持兼容。
  */
 import { LutRenderer } from "../lutRenderer"
 import {
@@ -11,10 +12,13 @@ import {
   DEFAULT_PARAMS,
   toUniformArray,
 } from "./types"
+import { CURVE_LUT_SIZE, identityCurveLut } from "./curve"
 import { ADJUST_VERTEX_SHADER, buildAdjustFragmentShader } from "./shaderChunks"
 
 export class AdjustRenderer extends LutRenderer {
   private uParams: WebGLUniformLocation | null
+  private uCurve: WebGLUniformLocation | null
+  private curveTex: WebGLTexture
   private params: Float32Array = toUniformArray(DEFAULT_PARAMS)
   // 最近一次 render 的 mix；readFrameRGBA 用它在同一同步任务内重渲一帧再读像素
   private lastMix = 0
@@ -22,8 +26,10 @@ export class AdjustRenderer extends LutRenderer {
   constructor(canvas: HTMLCanvasElement) {
     super(canvas)
     this.uParams = this.gl.getUniformLocation(this.prog, "u_params")
-    // 不显式上传零数组：GL 规范下 float uniform 初值即 0，恰好就是恒等调整；
-    // 首次 render() 会随帧上传 this.params（默认零数组）。
+    this.uCurve = this.gl.getUniformLocation(this.prog, "u_curve")
+    this.curveTex = this.createCurveTexture()
+    this.uploadCurve(identityCurveLut())
+    this.gl.uniform1i(this.uCurve, 2)
   }
 
   protected override vertexSource(): string {
@@ -39,10 +45,29 @@ export class AdjustRenderer extends LutRenderer {
     this.params = toUniformArray(p)
   }
 
+  /** 上传主色调曲线（256x1 RGBA8）；每帧只绑定纹理，不重复 texImage。 */
+  setCurve(lut: Uint8ClampedArray): void {
+    if (lut.length !== CURVE_LUT_SIZE * 4) {
+      throw new Error(
+        `curve LUT must be 256x1 RGBA (${CURVE_LUT_SIZE * 4} bytes), got ${lut.length}`,
+      )
+    }
+    this.uploadCurve(lut)
+  }
+
   override render(mix: number): void {
     this.lastMix = mix
-    this.gl.uniform1fv(this.uParams, this.params)
+    const gl = this.gl
+    gl.uniform1fv(this.uParams, this.params)
+    gl.activeTexture(gl.TEXTURE2)
+    gl.bindTexture(gl.TEXTURE_2D, this.curveTex)
+    gl.uniform1i(this.uCurve, 2)
     super.render(mix)
+  }
+
+  override dispose(): void {
+    this.gl.deleteTexture(this.curveTex)
+    super.dispose()
   }
 
   /**
@@ -58,5 +83,29 @@ export class AdjustRenderer extends LutRenderer {
     const pixels = new Uint8Array(w * h * 4)
     this.gl.readPixels(0, 0, w, h, this.gl.RGBA, this.gl.UNSIGNED_BYTE, pixels)
     return new Uint8ClampedArray(pixels.buffer)
+  }
+
+  private createCurveTexture(): WebGLTexture {
+    const gl = this.gl
+    const tex = gl.createTexture()
+    if (!tex) throw new Error("createTexture failed for curve LUT")
+    gl.activeTexture(gl.TEXTURE2)
+    gl.bindTexture(gl.TEXTURE_2D, tex)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+    return tex
+  }
+
+  private uploadCurve(lut: Uint8ClampedArray): void {
+    const gl = this.gl
+    gl.activeTexture(gl.TEXTURE2)
+    gl.bindTexture(gl.TEXTURE_2D, this.curveTex)
+    gl.texImage2D(
+      gl.TEXTURE_2D, 0, gl.RGBA8,
+      CURVE_LUT_SIZE, 1, 0,
+      gl.RGBA, gl.UNSIGNED_BYTE, lut,
+    )
   }
 }

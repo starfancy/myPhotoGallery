@@ -7,6 +7,10 @@ import { DEFAULT_PARAMS, toUniformArray } from "../lib/adjustments/types"
 function makeFakeGl() {
   let uniformSeq = 0
   return {
+    // WebGL2 纹理单元枚举（仅用于 fake 内区分 activeTexture 调用）
+    TEXTURE0: 33984,
+    TEXTURE1: 33985,
+    TEXTURE2: 33986,
     createShader: vi.fn(() => ({})),
     shaderSource: vi.fn(),
     compileShader: vi.fn(),
@@ -21,6 +25,8 @@ function makeFakeGl() {
     pixelStorei: vi.fn(),
     deleteBuffer: vi.fn(),
     deleteShader: vi.fn(),
+    deleteTexture: vi.fn(),
+    deleteProgram: vi.fn(),
     createBuffer: vi.fn(() => ({})),
     bindBuffer: vi.fn(),
     bufferData: vi.fn(),
@@ -114,13 +120,47 @@ describe("AdjustRenderer", () => {
     expect(mixCalls).toContain(0.7)
   })
 
-  it("inherits exportJpeg/dispose/setViewport without overriding them", () => {
+  it("inherits exportJpeg/setViewport/setImage/loadLut without overriding them", () => {
     const { r } = makeRenderer()
+    // dispose 已被本类有意覆写（释放 unit2 曲线纹理），不再与父类同引用
     expect(r.exportJpeg).toBe(LutRenderer.prototype.exportJpeg)
-    expect(r.dispose).toBe(LutRenderer.prototype.dispose)
     expect(r.setViewport).toBe(LutRenderer.prototype.setViewport)
     expect(r.setImage).toBe(LutRenderer.prototype.setImage)
     expect(r.loadLut).toBe(LutRenderer.prototype.loadLut)
+  })
+
+  it("uploads an identity curve texture to unit 2 on construction", () => {
+    const { gl } = makeRenderer()
+    // 构造期绑定 unit2 并上传一次 256x1 RGBA
+    const unit2Binds = gl.activeTexture.mock.calls.filter((c) => c[0] === gl.TEXTURE2)
+    expect(unit2Binds.length).toBeGreaterThan(0)
+    const imgCalls = gl.texImage2D.mock.calls.filter(
+      (c) => c[3] === 256 && c[4] === 1,
+    )
+    expect(imgCalls.length).toBe(1)
+  })
+
+  it("setCurve re-uploads the 256x1 texture and rejects wrong-sized buffers", () => {
+    const { r, gl } = makeRenderer()
+    const before = gl.texImage2D.mock.calls.length
+    r.setCurve(new Uint8ClampedArray(256 * 4))
+    expect(gl.texImage2D.mock.calls.length).toBe(before + 1)
+    expect(() => r.setCurve(new Uint8ClampedArray(8))).toThrow(/256/)
+  })
+
+  it("dispose releases the curve texture before running parent teardown", () => {
+    const { r, gl } = makeRenderer()
+    // 构造期 createTexture 仅因曲线纹理调用一次（父类图片/LUT 纹理均为惰性创建）
+    const curveTex = gl.createTexture.mock.results[0].value
+    r.dispose()
+    expect(gl.deleteTexture).toHaveBeenCalledWith(curveTex)
+    // 父类 teardown 仍然执行
+    expect(gl.deleteProgram).toHaveBeenCalled()
+    expect(gl.deleteBuffer).toHaveBeenCalled()
+    // 曲线纹理必须先于父类 program 释放
+    expect(gl.deleteTexture.mock.invocationCallOrder[0]).toBeLessThan(
+      gl.deleteProgram.mock.invocationCallOrder[0],
+    )
   })
 })
 
