@@ -250,7 +250,7 @@ export const ADJUSTMENT_GROUPS: AdjustmentGroupDef[] = [
  * 同一帧内的连续拖动只产生一次 GPU draw。
  */
 import { computed, ref } from "vue"
-import { ADJUSTMENT_GROUPS } from "./groups"
+import { ADJUSTMENT_GROUPS, type AdjustmentGroupDef } from "./groups"
 import {
   ADJUSTMENT_FIELDS,
   DEFAULT_PARAMS,
@@ -333,7 +333,8 @@ git commit -m "feat(editor): 调色分组定义与 useAdjustments 状态/调度/
 
 ```ts
 import { mount } from "@vue/test-utils"
-import AdjustPanel from "../components/editor/AdjustPanel"
+// 仓库惯例：SFC import 必须带 .vue（项目未配置 resolve.extensions）
+import AdjustPanel from "../components/editor/AdjustPanel.vue"
 import { DEFAULT_PARAMS, type AdjustmentParams } from "../lib/adjustments/types"
 
 function mountPanel(p: Partial<AdjustmentParams> = {}) {
@@ -371,8 +372,14 @@ describe("AdjustPanel", () => {
     expect(w.emitted("reset-field")![0]).toEqual(["contrast"])
   })
 
-  it("group reset buttons emit reset-group; top button emits reset-all", async () => {
-    const w = mountPanel()
+  it("reset-all is disabled on a clean panel and emits after dirty mount; group resets emit key", async () => {
+    // jsdom 按 HTML 规范不向 disabled 按钮派发 click，因此干净面板只断言 disabled，
+    // 事件断言放到 dirty 挂载（exposure 非 0 → isDirty）
+    const clean = mountPanel()
+    expect(clean.get('button[data-test="reset-all"]').attributes("disabled")).toBeDefined()
+
+    const w = mountPanel({ exposure: 0.5 })
+    expect(w.get('button[data-test="reset-all"]').attributes("disabled")).toBeUndefined()
     const groupBtns = w.findAll("button[data-group-reset]")
     expect(groupBtns).toHaveLength(2)
     await groupBtns[0].trigger("click")
@@ -547,7 +554,7 @@ git commit -m "feat(editor): AdjustPanel 分组滑块与三级复位交互组件
 
 ```ts
 import { mount } from "@vue/test-utils"
-import HistogramPanel from "../components/editor/HistogramPanel"
+import HistogramPanel from "../components/editor/HistogramPanel.vue"
 import { readHistogramFromGl } from "../lib/adjustments/histogramBridge"
 import type { Histogram } from "../lib/histogram"
 import type { AdjustRenderer } from "../lib/adjustments/adjustRenderer"
@@ -593,8 +600,9 @@ describe("HistogramPanel", () => {
     // jsdom 无 canvas 2d；drawHistogram 内部 getContext 可能为 null，
     // 桩一个最小 2d ctx 保证组件挂载不炸
     HTMLCanvasElement.prototype.getContext = vi.fn(() => ({
-      clearRect: vi.fn(), fillRect: vi.fn(), beginPath: vi.fn(),
-      moveTo: vi.fn(), lineTo: vi.fn(), stroke: vi.fn(),
+      // 2A drawHistogram 实际还会调 closePath/fill，桩缺方法会产生 unhandled error
+      clearRect: vi.fn(), fillRect: vi.fn(), beginPath: vi.fn(), closePath: vi.fn(),
+      moveTo: vi.fn(), lineTo: vi.fn(), stroke: vi.fn(), fill: vi.fn(),
       fillStyle: "", strokeStyle: "", lineWidth: 1,
     })) as unknown as typeof HTMLCanvasElement.prototype.getContext
   })
@@ -621,7 +629,8 @@ Expected: FAIL（桥接/组件不存在）
 
 - [ ] **Step 3: lutRenderer 可见性放宽**
 
-`frontend/src/lib/lutRenderer.ts` 构造参数 `private canvas: HTMLCanvasElement` 改为 `protected canvas: HTMLCanvasElement`（仅此一处，其他不动）。
+`frontend/src/lib/lutRenderer.ts` 构造参数 `private canvas: HTMLCanvasElement` 改为 `public canvas: HTMLCanvasElement`（仅此一处，其他不动）。
+> 实施期修正（计划原写 protected）：Step 5 的 histogramBridge 是类外自由函数、直接读 `renderer.canvas`，protected 会触发 TS2445；canvas 本就是调用方构造并注入的 DOM 引用，public 未扩大实际能力面。gl/prog 等成员仍保持 protected。
 
 - [ ] **Step 4: AdjustRenderer 增加帧读取**
 
@@ -866,9 +875,10 @@ Expected: FAIL（视图仍 new LutRenderer，mock 模块不匹配）
 
 ```ts
 import { computed, ref } from "vue"
-import LutRenderer from "./lutRenderer"  // 仅小样条 renderThumbs 使用
-import { AdjustRenderer } from "./adjustments/adjustRenderer"
-import { useAdjustments } from "./adjustments/useAdjustments"
+// 实施期修正：本文件在 src/views/ 下，相对路径是 ../lib/；LutRenderer 是命名导出无 default
+import { LutRenderer } from "../lib/lutRenderer"  // 仅小样条 renderThumbs 使用
+import { AdjustRenderer } from "../lib/adjustments/adjustRenderer"
+import { useAdjustments } from "../lib/adjustments/useAdjustments"
 import AdjustPanel from "../components/editor/AdjustPanel.vue"
 import HistogramPanel from "../components/editor/HistogramPanel.vue"
 import { readHistogramFromGl } from "./adjustments/histogramBridge"
@@ -935,22 +945,26 @@ function onResetAll(): void {
 
 (d) 按住看原图扩展为同时绕过调整与 LUT。把现有 holdStart/holdEnd 替换为：
 
+> 实施期修正：现有 FilterPreviewView 的 currentMix/heldMix 是普通 `let` 而非 ref（brief 原稿误用 .value）；heldParams 用普通变量即可，无需 ref。下面按真实锚点给出版本。
+
 ```ts
+let heldMix = 0
+let heldParams: AdjustmentParams = { ...DEFAULT_PARAMS }
 function holdStart(): void {
   if (!renderer) return
-  heldMix.value = currentMix.value
-  heldParams.value = { ...adjustParams.value }
+  heldMix = currentMix
+  heldParams = { ...adjustParams.value }
   renderer.setAdjustments({ ...DEFAULT_PARAMS })
   renderer.render(0)
 }
 function holdEnd(): void {
   if (!renderer) return
-  renderer.setAdjustments(heldParams.value)
-  renderer.render(heldMix.value)
+  renderer.setAdjustments(heldParams)
+  renderer.render(heldMix)
 }
 ```
 
-并在 refs 区加 `const heldParams = ref<AdjustmentParams>({ ...DEFAULT_PARAMS })`，import DEFAULT_PARAMS。
+import DEFAULT_PARAMS（heldParams 不需要 ref，不要在 refs 区声明）。
 
 - [ ] **Step 4: 改造模板（侧栏双 tab）**
 
@@ -1072,8 +1086,10 @@ git commit -m "feat(editor): FilterPreviewView 接入调整 tab/滑块/实时直
 注意：第三个用例需要可变路由 query。把文件顶部的 `vi.mock("vue-router", ...)` 整体替换为下面的模块级变量写法（factory 提升时闭包引用 `vi.hoisted` 变量，绕过 TDZ）：
 
 ```ts
+// 实施期修正：默认 query 必须含 image_id，否则 fullSizeSupported 恒为 false，
+// brief 自身的档位按钮用例无法通过（测试文件顶部原有 mock 也没有 image_id）。
 const mockRoute = vi.hoisted(() => ({
-  query: { sha1: "abc123", name: "IMG_0001.jpg" } as Record<string, string>,
+  query: { sha1: "abc123", name: "IMG_0001.jpg", image_id: "1" } as Record<string, string>,
 }))
 vi.mock("vue-router", () => ({
   useRoute: () => mockRoute,
@@ -1081,7 +1097,7 @@ vi.mock("vue-router", () => ({
 }))
 ```
 
-RAW 用例开头 `mockRoute.query.raw = "1"`，并在 describe 的 afterEach 加 `delete mockRoute.query.raw` 复位。
+RAW 用例开头 `mockRoute.query.raw = "1"`，并在 describe 的 afterEach 加 `delete mockRoute.query.raw` 复位；改写的「原尺寸按钮」用例若临时删 image_id，需在 try/finally 内恢复。
 
 三个新用例里 stub 的 fetch 必须同时养活组件挂载期的 LUT 加载，统一用这个工厂（不要用只返回 blob 的裸 mock，否则 /api/luts 的 json() 会抛错）：
 
@@ -1098,12 +1114,15 @@ function lutsAwareFetch() {
     return {
       ok: true,
       blob: async () => new Blob([new Uint8Array(8)], { type: "image/jpeg" }),
+      // 实施期补充：两档/导出路径消费 arrayBuffer()；jsdom 24 的 Blob 无此方法，
+      // 用幂等 stubBlobArrayBuffer() 在 beforeAll 垫片，或在此直接提供 arrayBuffer。
+      arrayBuffer: async () => new Uint8Array(8).buffer,
     }
   })
 }
 ```
 
-各用例内 `vi.stubGlobal("fetch", lutsAwareFetch())`，断言全尺寸 URL 时从 mock.calls 过滤非 LUT 请求。
+各用例内 `vi.stubGlobal("fetch", lutsAwareFetch())`，断言全尺寸 URL 时从 mock.calls 过滤非 LUT 请求。另：`URL.createObjectURL/revokeObjectURL` 在 jsdom 24 缺失，用到 objectURL 的用例需内联 stub；exportJpeg 只捕获当前 framebuffer、不自行渲染，故导出前必须先 `renderer.render(currentMix)`（brief onDownloadOriginal 已含此调用，落地时确认保留）。
 
 - [ ] **Step 2: 跑测试确认失败**
 
