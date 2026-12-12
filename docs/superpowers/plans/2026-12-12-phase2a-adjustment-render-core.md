@@ -51,7 +51,7 @@
 
 **Interfaces:**
 - Produces（后续全部任务依赖，名字不可漂移）：
-  - `PARAM_ORDER`：10 个字段名的只读元组，顺序即 `u_params` 数组下标
+  - `ADJUSTMENT_FIELDS`：10 个字段名的只读元组（as const），顺序即 `u_params` 数组下标
   - `AdjustmentParams`：这 10 个 number 字段的记录类型
   - `DEFAULT_PARAMS: AdjustmentParams`（全 0）
   - `PARAM_INDEX: Record<keyof AdjustmentParams, number>`
@@ -1180,8 +1180,11 @@ export function computeHistogramFromCanvas(
   const stride = opts.stride ?? 4
   const ctx = canvas.getContext("2d", { willReadFrequently: true })
   if (!ctx) throw new Error("2d context not available")
-  const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data
-  return computeHistogramFromRGBA(data, canvas.width, canvas.height, stride)
+  // 实施期修正：分桶宽高读 imageData 而非 canvas 属性——jsdom 下 canvas 恒为
+  // 规范默认 300x150，而测试桩的 ImageData 是 2x2/8x8，按 canvas 尺寸分桶测试必挂；
+  // 真实浏览器全画布读取时两者恒等，且以缓冲自身尺寸为准更稳健。
+  const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height)
+  return computeHistogramFromRGBA(imageData.data, imageData.width, imageData.height, stride)
 }
 
 function computeHistogramFromImage(img: HTMLImageElement, stride: number): Histogram {
