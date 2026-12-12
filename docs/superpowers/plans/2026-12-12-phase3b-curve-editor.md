@@ -825,10 +825,14 @@ import {
   it("resetGroup('effect') zeroes the four effect fields and leaves other groups", () => {
     const a = useAdjustments()
     a.params.value.dehaze = 30
+    a.params.value.vignetteAmount = -20
+    a.params.value.vignetteMidpoint = 40
     a.params.value.grainAmount = 20
     a.params.value.exposure = 1
     a.resetGroup("effect")
     expect(a.params.value.dehaze).toBe(0)
+    expect(a.params.value.vignetteAmount).toBe(0)
+    expect(a.params.value.vignetteMidpoint).toBe(0)
     expect(a.params.value.grainAmount).toBe(0)
     expect(a.params.value.exposure).toBe(1) // 光效组不受影响
   })
