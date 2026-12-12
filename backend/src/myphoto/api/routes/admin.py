@@ -868,7 +868,7 @@ async def admin_thumb_cache_usage(
     response: Response,
     _admin: User = Depends(admin_required),
 ):
-    """按需统计缩略图缓存占用；遍历结果按 TTL 缓存（见 ThumbCacheUsage）。"""
+    """按需统计图片缓存占用；遍历结果按 TTL 缓存（见 ThumbCacheUsage）。"""
     response.headers["Cache-Control"] = "no-store"
     return await request.app.state.thumb_usage.get()
 

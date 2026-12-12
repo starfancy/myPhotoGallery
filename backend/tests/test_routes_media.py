@@ -423,3 +423,21 @@ def test_render_failure_returns_500(raw_env, monkeypatch):
     r = c.get(f"/api/image/{raw_id}/render")
     assert r.status_code == 500
     assert r.json()["error"]["code"] == "internal_error"
+
+
+def test_render_unauthorized_viewer_gets_404_even_for_non_raw(client_two_galleries):
+    """鉴权必须先于格式校验：无权 viewer 探测非 RAW 的 /render 也只能得到防枚举 404，
+    而不是暴露 id 存在性的 400。"""
+    c, app, g1, _g2, _r1, r2, imgs = client_two_galleries
+    img_id_g2, _sha1 = imgs[r2]  # client_two_galleries 里的图是普通 JPG（非 RAW）
+
+    # viewer 只授权 g1
+    c.portal.call(_add_viewer_with_galleries, app, "vsec", "vpwsec", [g1])
+    c.post("/api/auth/logout")
+    assert c.post(
+        "/api/auth/login", json={"username": "vsec", "password": "vpwsec"},
+    ).status_code == 200
+
+    r = c.get(f"/api/image/{img_id_g2}/render")
+    assert r.status_code == 404
+    assert r.json()["error"]["code"] == "not_found"

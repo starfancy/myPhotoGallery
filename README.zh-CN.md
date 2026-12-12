@@ -289,7 +289,7 @@ OpenVINO IR；两个 InsightFace 文件来自 InsightFace 官方模型库
 检出就是这样配置的）：
 
 - `<data_dir>/app.db` —— 用户、图库、元数据、审计日志、LUT 启用状态与显示名、智能标签与图像 / 人脸向量、人物簇（人脸向量属生物特征数据，备份请注意保密；需要备份）。
-- `<data_dir>/.cache/thumbnails/` —— 磁盘缩略图缓存，可完全重建。
+- `<data_dir>/.cache/thumbnails/` —— 磁盘图片缓存（缩略图与 RAW 全尺寸渲染产物），可完全重建。
 - `<data_dir>/luts/<分组>/*.cube` —— 可选的滤镜 LUT 文件；启用状态与显示名存于 `app.db`，把新 `.cube` 放进对应分组目录后在 admin 页面点"重新扫描"。
 - `config.toml` —— 含 `jwt_secret`（需要备份）。
 

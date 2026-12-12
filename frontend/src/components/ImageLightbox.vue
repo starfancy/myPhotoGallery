@@ -151,7 +151,7 @@ interface LightboxSlideData {
   /** 1600 缩略图的实际像素尺寸（长边缩到 1600） */
   thumbW: number
   thumbH: number
-  /** 原图 URL；浏览器无法直接显示的格式（RAW/HEIC 等）为 null */
+  /** 原图 URL；RAW 走后端 /render 渲染；浏览器无法直接显示的格式（HEIC 等）为 null */
   originalSrc: string | null
   sizeBytes: number
   originalLoading: boolean

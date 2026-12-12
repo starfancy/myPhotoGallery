@@ -323,7 +323,7 @@ containing `config.toml`); set `data_dir = "db"` in `[app]` yourself to get a
 `db/` layout (this project's own development checkout does that):
 
 - `<data_dir>/app.db` — users, galleries, metadata, audit log, LUT enable/label/sort metadata, smart tags plus image/face embeddings and person clusters (face embeddings are biometric data — keep backups private; back this up).
-- `<data_dir>/.cache/thumbnails/` — on-disk thumbnail cache; fully rebuildable.
+- `<data_dir>/.cache/thumbnails/` — on-disk image cache (thumbnails plus full-size RAW renders); fully rebuildable.
 - `<data_dir>/luts/<group>/*.cube` — optional filter LUT files; metadata (enabled, label, sort_order) lives in `app.db`, add new `.cube` files here and use the admin "rescan" button.
 - `config.toml` — includes `jwt_secret` (back this up).
 

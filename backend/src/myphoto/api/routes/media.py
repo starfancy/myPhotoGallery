@@ -142,12 +142,13 @@ async def render_raw_image(
         img = await s.get(Image, image_id)
         if img is None:
             raise AppError("not_found", 404, "image not found")
+        root = await s.get(GalleryRoot, img.root_id)
+        # 与 get_image 同一条鉴权链：viewer 未授权时 check_gallery_access 抛 404。
+        # 鉴权必须先于格式校验，否则无权 viewer 能凭 400/404 响应差异枚举 id 存在性。
+        await check_gallery_access(s, _user, root.gallery_id)
         if not img.is_raw:
             # 前端只会对 is_raw 行调用；服务端仍强制校验，防止端点被滥用
             raise AppError("bad_request", 400, "render endpoint only supports RAW images")
-        root = await s.get(GalleryRoot, img.root_id)
-        # 与 get_image 同一条鉴权链：viewer 未授权时 check_gallery_access 抛 404
-        await check_gallery_access(s, _user, root.gallery_id)
     try:
         src = resolve_within_root(root.absolute_path, img.relative_path)
     except PathTraversalError:
