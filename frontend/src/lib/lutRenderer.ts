@@ -34,8 +34,8 @@ void main() {
 }`
 
 export class LutRenderer {
-  private gl: WebGL2RenderingContext
-  private prog: WebGLProgram
+  protected gl: WebGL2RenderingContext
+  protected prog: WebGLProgram
   private vbo: WebGLBuffer
   private vertShader: WebGLShader
   private fragShader: WebGLShader
@@ -76,6 +76,15 @@ export class LutRenderer {
     gl.uniform1i(this.uLut, 1)
   }
 
+  /** 子类可覆写 shader 源；默认返回 LUT-only 的原始实现（保持既有行为）。 */
+  protected vertexSource(): string {
+    return VERT_SRC
+  }
+
+  protected fragmentSource(): string {
+    return FRAG_SRC
+  }
+
   private buildProgram(): {
     prog: WebGLProgram
     vertShader: WebGLShader
@@ -93,8 +102,8 @@ export class LutRenderer {
       }
       return sh
     }
-    const vertShader = compile(gl.VERTEX_SHADER, VERT_SRC, "vertex")
-    const fragShader = compile(gl.FRAGMENT_SHADER, FRAG_SRC, "fragment")
+    const vertShader = compile(gl.VERTEX_SHADER, this.vertexSource(), "vertex")
+    const fragShader = compile(gl.FRAGMENT_SHADER, this.fragmentSource(), "fragment")
     const prog = gl.createProgram()!
     gl.attachShader(prog, vertShader)
     gl.attachShader(prog, fragShader)
