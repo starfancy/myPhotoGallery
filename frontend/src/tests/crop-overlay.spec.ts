@@ -1,0 +1,172 @@
+import { mount } from "@vue/test-utils"
+import CropOverlay from "../components/editor/CropOverlay.vue"
+import {
+  DEFAULT_GEOMETRY,
+  displayRect,
+  type GeometryState,
+} from "../lib/adjustments/geometry"
+
+/** jsdom 无布局：覆盖层固定 100×100，clientX/Y 即归一化坐标百分比。 */
+function stubRect(wrapper: ReturnType<typeof mount>) {
+  vi.spyOn(wrapper.get('[data-test="crop-overlay"]').element, "getBoundingClientRect")
+    .mockReturnValue({
+      left: 0, top: 0, width: 100, height: 100,
+      right: 100, bottom: 100, x: 0, y: 0,
+    } as DOMRect)
+}
+
+function mountOverlay(g: GeometryState = { ...DEFAULT_GEOMETRY }) {
+  return mount(CropOverlay, { props: { geometry: g } })
+}
+
+/** jsdom 无 PointerEvent 构造器：与 curve-editor.spec 同模式，用 MouseEvent 派发同名事件。 */
+function pointer(type: string, x: number, y: number): MouseEvent {
+  return new MouseEvent(type, {
+    bubbles: true, cancelable: true, clientX: x, clientY: y,
+  })
+}
+
+describe("CropOverlay", () => {
+  it("renders toolbar, full-frame box, nine-grid lines and eight handles by default", () => {
+    const w = mountOverlay()
+    for (const t of ["crop-rotate-ccw", "crop-rotate-cw", "crop-reset", "crop-done"]) {
+      expect(w.find(`[data-test="${t}"]`).exists()).toBe(true)
+    }
+    expect(w.findAll(".crop-vline")).toHaveLength(2)
+    expect(w.findAll(".crop-hline")).toHaveLength(2)
+    expect(w.findAll(".crop-handle")).toHaveLength(8)
+    const box = w.get(".crop-box").attributes("style")
+    expect(box).toContain("left: 0%")
+    expect(box).toContain("width: 100%")
+  })
+
+  it("positions the box from displayRect so rotation swaps the visual rectangle", () => {
+    const g: GeometryState = {
+      rotation: 90,
+      crop: { x: 0.2, y: 0.1, w: 0.5, h: 0.4 },
+    }
+    const w = mountOverlay(g)
+    const r = displayRect(g)
+    const style = w.get(".crop-box").attributes("style")
+    expect(style).toContain(`left: ${r.x * 100}%`)
+    expect(style).toContain(`top: ${r.y * 100}%`)
+    expect(style).toContain(`width: ${r.w * 100}%`)
+    expect(style).toContain(`height: ${r.h * 100}%`)
+  })
+
+  it("toolbar emits rotate direction, reset and exit", async () => {
+    const w = mountOverlay()
+    await w.get('[data-test="crop-rotate-cw"]').trigger("click")
+    await w.get('[data-test="crop-rotate-ccw"]').trigger("click")
+    expect(w.emitted("rotate")!.map((e) => e[0])).toEqual([1, -1])
+    await w.get('[data-test="crop-reset"]').trigger("click")
+    expect(w.emitted("reset")).toBeTruthy()
+    await w.get('[data-test="crop-done"]').trigger("click")
+    expect(w.emitted("exit")).toBeTruthy()
+  })
+
+  it("draws a new crop rect by dragging on the overlay outside the box", async () => {
+    const w = mountOverlay()
+    stubRect(w)
+    const root = w.get('[data-test="crop-overlay"]')
+    await root.element.dispatchEvent(pointer("pointerdown", 10, 10))
+    await root.element.dispatchEvent(pointer("pointermove", 60, 60))
+    await root.element.dispatchEvent(pointer("pointerup", 60, 60))
+    const g = w.emitted("update:geometry")!.at(-1)![0] as GeometryState
+    expect(g.crop).not.toBeNull()
+    // 默认几何下显示坐标即源坐标：框约 (0.1,0.1)→(0.6,0.6)
+    expect(g.crop!.x).toBeCloseTo(0.1, 6)
+    expect(g.crop!.y).toBeCloseTo(0.1, 6)
+    expect(g.crop!.w).toBeCloseTo(0.5, 6)
+    expect(g.crop!.h).toBeCloseTo(0.5, 6)
+  })
+
+  it("rejects draw gestures smaller than the 5% minimum edge", async () => {
+    const w = mountOverlay()
+    stubRect(w)
+    const root = w.get('[data-test="crop-overlay"]')
+    await root.element.dispatchEvent(pointer("pointerdown", 50, 50))
+    await root.element.dispatchEvent(pointer("pointermove", 52, 52))
+    expect(w.emitted("update:geometry")).toBeFalsy()
+  })
+
+  it("se handle drag resizes the crop and clamps to the unit bounds", async () => {
+    const g: GeometryState = {
+      rotation: 0,
+      crop: { x: 0.2, y: 0.2, w: 0.6, h: 0.6 },
+    }
+    const w = mountOverlay(g)
+    stubRect(w)
+    const se = w.get('[data-handle="se"]')
+    await se.element.dispatchEvent(pointer("pointerdown", 80, 80))
+    await w.get('[data-test="crop-overlay"]').element
+      .dispatchEvent(pointer("pointermove", 95, 95))
+    // 不做 syncGeometry：props 保持原始 .6 裁剪，下面的钳位断言才能以原矩形为基准
+    // 显示 (.95,.95) 经 displayToSource 映进裁剪区：源点 = .2+.6*.95 = .77，
+    // se 拖到 (.77,.77) → 新矩形 (.2,.2,.57,.57)
+    const updated = w.emitted("update:geometry")!.at(-1)![0] as GeometryState
+    expect(updated.crop!.x).toBeCloseTo(0.2, 6)
+    expect(updated.crop!.y).toBeCloseTo(0.2, 6)
+    expect(updated.crop!.w).toBeCloseTo(0.57, 6)
+    expect(updated.crop!.h).toBeCloseTo(0.57, 6)
+
+    // 继续拖出显示边界：显示点钳到 (1,1) → 源 (.8,.8)，不出界、不出负宽
+    await w.get('[data-test="crop-overlay"]').element
+      .dispatchEvent(pointer("pointermove", 140, 140))
+    const clamped = w.emitted("update:geometry")!.at(-1)![0] as GeometryState
+    expect(clamped.crop!.x + clamped.crop!.w).toBeLessThanOrEqual(1)
+    expect(clamped.crop!.y + clamped.crop!.h).toBeLessThanOrEqual(1)
+    expect(clamped.crop!.w).toBeCloseTo(0.6, 6)
+  })
+
+  it("box body drag translates the crop and clamps at the bounds", async () => {
+    const g: GeometryState = {
+      rotation: 0,
+      crop: { x: 0.2, y: 0.2, w: 0.6, h: 0.6 },
+    }
+    const w = mountOverlay(g)
+    stubRect(w)
+    const box = w.get(".crop-box")
+    await box.element.dispatchEvent(pointer("pointerdown", 50, 50))
+    await w.get('[data-test="crop-overlay"]').element
+      .dispatchEvent(pointer("pointermove", 80, 80))
+    const moved = w.emitted("update:geometry")!.at(-1)![0] as GeometryState
+    // 起手显示 (.5,.5)→源 (.5,.5)；移动到显示 (.8,.8)→源 (.68,.68)，源空间位移 .18；
+    // .2+.18=.38 未撞 1-.6=.4 的边，宽高保持 .6
+    expect(moved.crop!.x).toBeCloseTo(0.38, 6)
+    expect(moved.crop!.y).toBeCloseTo(0.38, 6)
+    expect(moved.crop!.w).toBeCloseTo(0.6, 6)
+    expect(moved.crop!.h).toBeCloseTo(0.6, 6)
+  })
+
+  it("keeps crop in source space when rotated 90 (handle math goes through displayToSource)", async () => {
+    const g: GeometryState = {
+      rotation: 90,
+      crop: { x: 0.2, y: 0.2, w: 0.6, h: 0.6 },
+    }
+    const w = mountOverlay(g)
+    stubRect(w)
+    // 视觉 se 手柄拖到显示右下角：源坐标经 90° 反演，crop 仍为合法源空间矩形
+    const se = w.get('[data-handle="se"]')
+    await se.element.dispatchEvent(pointer("pointerdown", 80, 80))
+    await w.get('[data-test="crop-overlay"]').element
+      .dispatchEvent(pointer("pointermove", 90, 90))
+    const out = w.emitted("update:geometry")!.at(-1)![0] as GeometryState
+    expect(out.rotation).toBe(90)
+    expect(out.crop).not.toBeNull()
+    for (const v of [out.crop!.x, out.crop!.y, out.crop!.w, out.crop!.h]) {
+      expect(v).toBeGreaterThanOrEqual(0)
+      expect(v).toBeLessThanOrEqual(1)
+    }
+    expect(out.crop!.x + out.crop!.w).toBeLessThanOrEqual(1)
+    expect(out.crop!.y + out.crop!.h).toBeLessThanOrEqual(1)
+  })
+
+  it("suppresses native gestures on every pointerdown (preventDefault)", () => {
+    const w = mountOverlay()
+    stubRect(w)
+    const ev = pointer("pointerdown", 50, 50)
+    w.get('[data-test="crop-overlay"]').element.dispatchEvent(ev)
+    expect(ev.defaultPrevented).toBe(true)
+  })
+})
