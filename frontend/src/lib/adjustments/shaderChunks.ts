@@ -38,7 +38,7 @@ uniform float u_clarity_enabled;
 uniform float u_params[15];
 layout(location = 0) out vec4 fragColor;
 
-// 下标与 types.ts ADJUSTMENT_FIELDS 一一对应（10..13 为 Phase 3 追加）
+// 下标与 types.ts ADJUSTMENT_FIELDS 一一对应（10..13 为 Phase 3，14 为 Phase 4 追加）
 const int P_EXPOSURE = 0;
 const int P_CONTRAST = 1;
 const int P_HIGHLIGHTS = 2;
@@ -214,3 +214,54 @@ void main() {
 export function buildAdjustFragmentShader(): string {
   return FRAGMENT_BODY
 }
+
+/**
+ * 清晰度 FBO 辅助 pass 共用顶点着色器：gl_VertexID 生成全屏三角形。
+ * 不声明任何 attribute——父类 LutRenderer 的 VBO/attrib 状态保持不动；
+ * 主程序已 enable 的 attrib 0 在 aux draw 时仍被获取但未被使用（WebGL 合法）。
+ */
+export const AUX_VERTEX_SHADER = `#version 300 es
+out vec2 v_uv;
+void main() {
+  vec2 pos = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+  v_uv = pos * 0.5;
+  gl_Position = vec4(pos * 2.0 - 1.0, 0.0, 1.0);
+}`
+
+/** Pass 1：采样原图输出 Rec.709 亮度，RGB 三通道复制同值，alpha 固定 1。 */
+export const LUMA_FRAGMENT_SHADER = `#version 300 es
+precision mediump float;
+precision mediump sampler2D;
+in vec2 v_uv;
+uniform sampler2D u_image;
+layout(location = 0) out vec4 fragColor;
+const vec3 LUMA_COEFF = vec3(0.2126, 0.7152, 0.0722);
+void main() {
+  float l = dot(texture(u_image, v_uv).rgb, LUMA_COEFF);
+  fragColor = vec4(l, l, l, 1.0);
+}`
+
+/**
+ * Pass 2/3：可分离 9-tap 高斯（二项式第 8 行 /256）。
+ * u_texelStep 传 (1/bw, 0) 为水平 pass、(0, 1/bh) 为垂直 pass；
+ * KERNEL[0] 为中心权重，KERNEL[1..4] 为四对对称偏移权重，权重和为 1。
+ */
+export const BLUR_FRAGMENT_SHADER = `#version 300 es
+precision mediump float;
+precision mediump sampler2D;
+in vec2 v_uv;
+uniform sampler2D u_texture;
+uniform vec2 u_texelStep;
+layout(location = 0) out vec4 fragColor;
+const float KERNEL[5] = float[](
+  0.2734375, 0.21875, 0.109375, 0.03125, 0.00390625
+);
+void main() {
+  float s = texture(u_texture, v_uv).r * KERNEL[0];
+  for (int i = 1; i < 5; i++) {
+    vec2 off = u_texelStep * float(i);
+    s += texture(u_texture, v_uv + off).r * KERNEL[i];
+    s += texture(u_texture, v_uv - off).r * KERNEL[i];
+  }
+  fragColor = vec4(s, s, s, 1.0);
+}`

@@ -1,4 +1,10 @@
-import { ADJUST_VERTEX_SHADER, buildAdjustFragmentShader } from "../lib/adjustments/shaderChunks"
+import {
+  ADJUST_VERTEX_SHADER,
+  AUX_VERTEX_SHADER,
+  BLUR_FRAGMENT_SHADER,
+  LUMA_FRAGMENT_SHADER,
+  buildAdjustFragmentShader,
+} from "../lib/adjustments/shaderChunks"
 import { ADJUSTMENT_FIELDS } from "../lib/adjustments/types"
 
 describe("adjustment shader chunks", () => {
@@ -126,5 +132,37 @@ describe("adjustment shader chunks", () => {
   it("builder output is stable content across calls", () => {
     expect(buildAdjustFragmentShader()).toBe(frag)
     expect(buildAdjustFragmentShader()).toBe(frag)
+  })
+
+  it("aux vertex shader uses gl_VertexID fullscreen triangle with no attributes", () => {
+    expect(AUX_VERTEX_SHADER).toMatch(/#version 300 es/)
+    expect(AUX_VERTEX_SHADER).toContain("gl_VertexID")
+    // 不得声明 attribute：父类 VBO/attrib 状态保持不动，aux draw 不依赖任何缓冲
+    expect(AUX_VERTEX_SHADER).not.toMatch(/\bin\s+[A-Za-z0-9_]+\s+[A-Za-z0-9_]+;/)
+    expect(AUX_VERTEX_SHADER).toContain("v_uv")
+  })
+
+  it("luma pass samples u_image and replicates Rec.709 luma into RGBA", () => {
+    expect(LUMA_FRAGMENT_SHADER).toMatch(/precision\s+mediump\s+sampler2D;/)
+    expect(LUMA_FRAGMENT_SHADER).toContain("uniform sampler2D u_image;")
+    expect(LUMA_FRAGMENT_SHADER).toContain("0.2126")
+    expect(LUMA_FRAGMENT_SHADER).toContain("0.7152")
+    expect(LUMA_FRAGMENT_SHADER).toContain("0.0722")
+    expect(LUMA_FRAGMENT_SHADER).toContain("fragColor = vec4(l, l, l, 1.0)")
+  })
+
+  it("blur pass is a separable 9-tap binomial Gaussian driven by u_texelStep", () => {
+    expect(BLUR_FRAGMENT_SHADER).toContain("uniform sampler2D u_texture;")
+    expect(BLUR_FRAGMENT_SHADER).toContain("uniform vec2 u_texelStep;")
+    // 二项式第 8 行 /256 的半核 5 权重（中心 + 4 对，合计 1.0）
+    expect(BLUR_FRAGMENT_SHADER).toContain("0.2734375")
+    expect(BLUR_FRAGMENT_SHADER).toContain("0.21875")
+    expect(BLUR_FRAGMENT_SHADER).toContain("0.109375")
+    expect(BLUR_FRAGMENT_SHADER).toContain("0.03125")
+    expect(BLUR_FRAGMENT_SHADER).toContain("0.00390625")
+    // 对称双向采样 + 1..4 偏移循环 = 1 + 4*2 = 9 tap
+    expect(BLUR_FRAGMENT_SHADER).toContain("for (int i = 1; i < 5; i++)")
+    expect(BLUR_FRAGMENT_SHADER).toContain("v_uv + off")
+    expect(BLUR_FRAGMENT_SHADER).toContain("v_uv - off")
   })
 })
