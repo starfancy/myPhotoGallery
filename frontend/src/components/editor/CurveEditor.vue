@@ -102,6 +102,8 @@ function emitPoints(next: CurvePoint[]): void {
 }
 
 function onSvgPointerDown(e: PointerEvent): void {
+  // 阻止原生划词/拖拽手势：否则快速拖动会触发 Edge 划词搜索或 no-drop 光标
+  e.preventDefault()
   // 控制点上的 pointerdown 已 .stop，走到这里的都是背景增点
   const next = addPoint(points.value, toNormalized(e))
   if (next === points.value) return // 间距/上限拒绝：静默
@@ -110,6 +112,8 @@ function onSvgPointerDown(e: PointerEvent): void {
 }
 
 function onPointPointerDown(e: PointerEvent, index: number): void {
+  // 同 onSvgPointerDown：在手势源头取消默认行为，防止拖点变成划词
+  e.preventDefault()
   draggingIndex.value = index
   // 可选链与 FilterPreviewView 既有写法一致，兼容 jsdom 缺失指针捕获 API 的环境
   svgEl.value?.setPointerCapture?.(e.pointerId)
@@ -147,6 +151,9 @@ function onPointContextMenu(index: number): void {
 .curve-editor {
   display: flex; flex-direction: column; gap: 6px;
   padding: 10px 12px; color: #eee; font-size: 13px;
+  /* 拖点/增点全程禁止划词，避免浏览器原生选择手势（Edge 划词搜索等）抢走拖拽 */
+  user-select: none;
+  -webkit-user-select: none;
 }
 .curve-editor-head {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;

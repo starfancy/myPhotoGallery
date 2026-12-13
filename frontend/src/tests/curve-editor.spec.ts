@@ -83,6 +83,26 @@ describe("CurveEditor", () => {
     expect(points()).toHaveLength(2)
   })
 
+  it("suppresses native selection/drag gestures on pointerdown (preventDefault)", () => {
+    const w = mountEditor()
+    stubRect(w)
+    // 背景（增点）与控制点（拖点）两条入口都必须在手势源头 preventDefault，
+    // 否则真实浏览器里快速拖动会发起划词，触发 Edge 划词搜索/no-drop 光标
+    // jsdom 无 PointerEvent 构造器：用 MouseEvent 派发同名事件，Vue 的
+    // @pointerdown 监听只按事件名分发，clientX/clientY 也由 MouseEvent 提供
+    const bg = new MouseEvent("pointerdown", {
+      bubbles: true, cancelable: true, clientX: 50, clientY: 50,
+    })
+    w.get("svg").element.dispatchEvent(bg)
+    expect(bg.defaultPrevented).toBe(true)
+
+    const point = new MouseEvent("pointerdown", {
+      bubbles: true, cancelable: true, clientX: 0, clientY: 0,
+    })
+    w.findAll("[data-test='curve-point']")[1].element.dispatchEvent(point)
+    expect(point.defaultPrevented).toBe(true)
+  })
+
   it("channel reset button is disabled when default and emits reset-channel otherwise", async () => {
     const w = mountEditor()
     expect(w.get("[data-test='curve-reset']").attributes("disabled")).toBeDefined()
