@@ -211,3 +211,23 @@ export function grainDelta(
   const w = GRAIN_LUMA_SHADOW + (1 - GRAIN_LUMA_SHADOW) * lumaValue
   return (grainHash21(x, y) - 0.5) * 2 * GRAIN_MAX * (amount / 100) * w
 }
+
+// ---- Phase 4：清晰度（局部对比：当前亮度与模糊亮度之差），与 shaderChunks clarityStage 同构 ----
+
+/** 清晰度满量程增益；TS 参考与 GLSL 逐值一致（测试锁定）。 */
+export const CLARITY_GAIN = 0.5
+
+/** 清晰度亮度增量：amount 归零恒为 0；模糊图来自换图时预计算的 512 长边亮度图。 */
+export function clarityDelta(
+  currentLuma: number,
+  blurredLuma: number,
+  amount: number,
+): number {
+  return (amount / 100) * CLARITY_GAIN * (currentLuma - blurredLuma)
+}
+
+/** 三通道加同一亮度增量（unsharp mask 形式的局部对比），不修改入参。 */
+export function applyClarity(rgb: Rgb, blurredLuma: number, amount: number): Rgb {
+  const d = clarityDelta(luma(rgb[0], rgb[1], rgb[2]), blurredLuma, amount)
+  return [rgb[0] + d, rgb[1] + d, rgb[2] + d]
+}

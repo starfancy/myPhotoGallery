@@ -1,4 +1,5 @@
 import {
+  CLARITY_GAIN,
   CONTRAST_GAIN,
   DEHAZE_CONTRAST,
   GRAIN_LUMA_SHADOW,
@@ -10,9 +11,11 @@ import {
   VIGNETTE_MID_BASE,
   ZONE_STRENGTH,
   applyAdjustments,
+  applyClarity,
   applyCurveSet,
   applyDehaze,
   applyVignette,
+  clarityDelta,
   evalCurveLutChannel,
   grainDelta,
   grainHash21,
@@ -243,5 +246,36 @@ describe("grain reference math", () => {
     const mid = grainDelta(3, 7, 100, 0.5)
     const bright = grainDelta(3, 7, 100, 1)
     expect(Math.abs(mid)).toBeCloseTo(Math.abs(bright) * 0.75, 10)
+  })
+})
+
+describe("clarity reference math", () => {
+  it("clarity delta is zero at amount 0 and follows CLARITY_GAIN at full scale", () => {
+    expect(clarityDelta(0.8, 0.3, 0)).toBe(0)
+    // amount=100 → (100/100) * 0.5 * (0.8-0.3) = 0.25
+    expect(clarityDelta(0.8, 0.3, 100)).toBeCloseTo(0.25, 6)
+    expect(CLARITY_GAIN).toBeCloseTo(0.5, 6)
+    // 反向：当前比模糊暗时增量为负
+    expect(clarityDelta(0.2, 0.6, 100)).toBeCloseTo(-0.2, 6)
+    // 半量线性
+    expect(clarityDelta(0.8, 0.3, 50)).toBeCloseTo(0.125, 6)
+  })
+
+  it("applyClarity shifts all three channels by the same luma delta", () => {
+    const rgb: [number, number, number] = [0.8, 0.5, 0.2]
+    const out = applyClarity(rgb, 0.3, 100)
+    const lNow = luma(0.8, 0.5, 0.2)
+    const d = 0.5 * (lNow - 0.3)
+    expect(out[0]).toBeCloseTo(0.8 + d, 6)
+    expect(out[1]).toBeCloseTo(0.5 + d, 6)
+    expect(out[2]).toBeCloseTo(0.2 + d, 6)
+  })
+
+  it("applyClarity is identity at zero amount and does not mutate input", () => {
+    const rgb: [number, number, number] = [0.8, 0.5, 0.2]
+    const snapshot = [...rgb]
+    const out = applyClarity(rgb, 0.1, 0)
+    expect(out).toEqual(rgb)
+    expect(rgb).toEqual(snapshot)
   })
 })

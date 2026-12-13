@@ -15,12 +15,12 @@ describe("adjustment shader chunks", () => {
     expect(frag).toMatch(/precision\s+mediump\s+sampler3D;/)
   })
 
-  it("declares the fourteen-slot param uniform and every stage entry point", () => {
-    expect(frag).toContain("uniform float u_params[14];")
+  it("declares the fifteen-slot param uniform and every stage entry point", () => {
+    expect(frag).toContain("uniform float u_params[15];")
     for (const stage of [
       "whiteBalance", "exposureStage", "toneZones",
       "contrastStage", "vibranceSaturation",
-      "dehazeStage", "curveStage", "vignetteStage", "grainStage",
+      "dehazeStage", "curveStage", "clarityStage", "vignetteStage", "grainStage",
       "dither",
     ]) {
       expect(frag).toContain(stage)
@@ -46,13 +46,30 @@ describe("adjustment shader chunks", () => {
   it("wires the new stages in spec order around the 3D LUT mix", () => {
     const dehaze = frag.indexOf("dehazeStage(c)")
     const curve = frag.indexOf("curveStage(c)")
+    const clarity = frag.indexOf("clarityStage(v_uv, c)")
     const lutMix = frag.indexOf("mix(c, graded, u_mix)")
     const vignette = frag.indexOf("vignetteStage(v_uv, c)")
     const grain = frag.indexOf("grainStage(gl_FragCoord.xy, c)")
     expect(dehaze).toBeLessThan(curve)
-    expect(curve).toBeLessThan(lutMix)
+    expect(curve).toBeLessThan(clarity)
+    expect(clarity).toBeLessThan(lutMix)
     expect(lutMix).toBeLessThan(vignette)
     expect(vignette).toBeLessThan(grain)
+  })
+
+  it("wires clarity between curve and 3D LUT, gated by u_clarity_enabled", () => {
+    expect(frag).toContain("uniform sampler2D u_clarity;")
+    expect(frag).toContain("uniform float u_clarity_enabled;")
+    expect(frag).toContain("const int P_CLARITY = 14;")
+    expect(frag).toMatch(/const float CLARITY_GAIN = 0\.5;/)
+    const curve = frag.indexOf("curveStage(c)")
+    const clarity = frag.indexOf("clarityStage(v_uv, c)")
+    const lutMix = frag.indexOf("mix(c, graded, u_mix)")
+    expect(curve).toBeGreaterThan(-1)
+    expect(curve).toBeLessThan(clarity)
+    expect(clarity).toBeLessThan(lutMix)
+    // 闸门必须出现在增量公式里：FBO 降级置 0 后整个阶段恒等
+    expect(frag).toContain("* u_clarity_enabled")
   })
 
   it("curveStage samples master (.a) before per-channel (.r/.g/.b) with six lookups", () => {

@@ -5,10 +5,12 @@
  * uniform 布局见 types.ts：u_params[0..9] =
  * exposure, contrast, highlights, shadows, whites, blacks,
  * temperature, tint, vibrance, saturation；
- * u_params[10..13] = dehaze, vignetteAmount, vignetteMidpoint, grainAmount。
- * 采样器单元约定：unit0 = u_image，unit1 = u_lut（3D LUT），unit2 = u_curve（1D 曲线 LUT）。
+ * u_params[10..13] = dehaze, vignetteAmount, vignetteMidpoint, grainAmount；
+ * u_params[14] = clarity。
+ * 采样器单元约定：unit0 = u_image，unit1 = u_lut（3D LUT），unit2 = u_curve（1D 曲线 LUT），
+ * unit3 = u_clarity（预计算模糊亮度图）。
  * main 阶段链：whiteBalance → exposure → toneZones → contrast →
- * vibranceSaturation → dehaze → curve → 3D LUT mix → vignette → grain → dither → clamp。
+ * vibranceSaturation → dehaze → curve → clarity → 3D LUT mix → vignette → grain → dither → clamp。
  * 后续 phase（清晰度/裁剪等）在本文件追加 stage 并在 main 内接线，不改变已有下标。
  */
 
@@ -30,8 +32,10 @@ in vec2 v_uv;
 uniform sampler2D u_image;
 uniform sampler3D u_lut;
 uniform sampler2D u_curve;
+uniform sampler2D u_clarity;
 uniform float u_mix;
-uniform float u_params[14];
+uniform float u_clarity_enabled;
+uniform float u_params[15];
 layout(location = 0) out vec4 fragColor;
 
 // 下标与 types.ts ADJUSTMENT_FIELDS 一一对应（10..13 为 Phase 3 追加）
@@ -49,6 +53,7 @@ const int P_DEHAZE = 10;
 const int P_VIGNETTE_AMOUNT = 11;
 const int P_VIGNETTE_MIDPOINT = 12;
 const int P_GRAIN_AMOUNT = 13;
+const int P_CLARITY = 14;
 
 const vec3 LUMA_COEFF = vec3(0.2126, 0.7152, 0.0722);
 const float TEMP_GAIN = 0.15;
@@ -65,6 +70,7 @@ const float VIGNETTE_MID_BASE = 0.55;
 const float VIGNETTE_MID_SPAN = 0.25;
 const float GRAIN_MAX = 0.08;
 const float GRAIN_LUMA_SHADOW = 0.5;
+const float CLARITY_GAIN = 0.5;
 
 float lumaOf(vec3 c) {
   return dot(c, LUMA_COEFF);
@@ -144,6 +150,16 @@ vec3 curveStage(vec3 c) {
   );
 }
 
+// 阶段 10：清晰度 = 局部对比增量（当前亮度 - 预计算模糊亮度），
+// 模糊图为换图时 FBO 预计算的 512 长边亮度图（unit3，LINEAR 放大）；
+// u_clarity_enabled 是 FBO 降级闸门，置 0 时 delta 恒为 0，整个阶段恒等
+vec3 clarityStage(vec2 uv, vec3 c) {
+  float k = (u_params[P_CLARITY] / 100.0) * CLARITY_GAIN * u_clarity_enabled;
+  float blurred = texture(u_clarity, uv).r;
+  float delta = k * (lumaOf(c) - blurred);
+  return c + vec3(delta);
+}
+
 // 阶段 12：晕影，径向蒙版乘性压暗/提亮
 vec3 vignetteStage(vec2 uv, vec3 c) {
   float amount = u_params[P_VIGNETTE_AMOUNT] / 100.0;
@@ -182,6 +198,7 @@ void main() {
   c = vibranceSaturation(c);
   c = dehazeStage(c);
   c = curveStage(c);
+  c = clarityStage(v_uv, c);
 
   // 3D LUT 阶段与 LutRenderer 完全一致：钳制后采样，按 u_mix 混合
   vec3 graded = texture(u_lut, clamp(c, 0.0, 1.0)).rgb;
