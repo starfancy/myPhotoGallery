@@ -91,13 +91,25 @@ function formatValue(v: number): string {
   display: flex; align-items: center; justify-content: space-between;
   color: #ccc;
 }
-.adjust-reset-all,
-.adjust-group-reset {
+.adjust-reset-all {
   background: transparent; border: 1px solid #555; color: #ccc;
   border-radius: 4px; padding: 2px 8px; font-size: 12px; cursor: pointer;
 }
 .adjust-reset-all:disabled { opacity: 0.4; cursor: default; }
-.adjust-group { display: flex; flex-direction: column; gap: 8px; }
+/* 组内复位弱化：无边框、小字号、低对比，hover 才提亮，不与滑块争夺注意力 */
+.adjust-group-reset {
+  background: transparent; border: none; color: #777;
+  border-radius: 4px; padding: 1px 6px; font-size: 11px; cursor: pointer;
+}
+.adjust-group-reset:hover { color: #bbb; background: rgba(255, 255, 255, 0.06); }
+/* 分组外框：暗描边 + 极淡底，把每组滑块视觉收拢，组间留白由面板 gap 承担 */
+.adjust-group {
+  display: flex; flex-direction: column; gap: 8px;
+  border: 1px solid #2e2e2e; border-radius: 8px;
+  padding: 10px 10px 12px;
+  background: rgba(255, 255, 255, 0.02);
+}
+.adjust-group-head { margin-bottom: 2px; }
 .adjust-row {
   display: grid; grid-template-columns: 72px 1fr 44px;
   align-items: center; gap: 8px;

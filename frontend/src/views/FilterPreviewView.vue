@@ -984,21 +984,28 @@ async function renderThumbs() {
   border-right: 1px solid #222;
   padding: 8px 12px;
 }
-/* tab 条钉在滚动区顶部，列表滚动时不随内容滚走（aside 自身承担滚动） */
+/* tab 条钉在滚动区顶部，列表滚动时不随内容滚走（aside 自身承担滚动）。
+   分段控制器风格，与首页主导航（图库/人物/时间线）同构：凹陷容器 + 内层激活面 */
 .fp-side-tabs {
   position: sticky; top: -8px; z-index: 2;
-  display: flex; gap: 6px;
-  padding-bottom: 8px;
-  background: #111;
+  display: flex; gap: 2px;
+  padding: 3px;
+  margin-bottom: 8px;
+  background: #262626;
+  border-radius: 8px;
 }
 .fp-side-tab {
-  flex: 1; min-height: 30px;
-  background: #2a2a2a; color: #bbb;
-  border: 1px solid #444; border-radius: 6px;
+  flex: 1; min-height: 28px;
+  background: transparent; color: #999;
+  border: none; border-radius: 6px;
   font-size: 13px; cursor: pointer;
+  transition: background-color 0.15s, color 0.15s;
 }
+.fp-side-tab:hover { color: #ddd; }
 .fp-side-tab.active {
-  color: #fff; border-color: #3b82f6; background: #333;
+  color: #fff; background: #404040;
+  font-weight: 500;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
 }
 .fp-lut-head {
   display: flex; align-items: center; justify-content: space-between;
