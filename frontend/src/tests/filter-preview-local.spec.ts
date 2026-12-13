@@ -16,6 +16,7 @@ vi.mock("../lib/adjustments/adjustRenderer", () => {
     setViewport = vi.fn()
     loadLut = vi.fn()
     setAdjustments = vi.fn()
+    precomputeClarity = vi.fn()
     readFrameRGBA = vi.fn(() => new Uint8ClampedArray(2 * 2 * 4))
     render = vi.fn()
     exportJpeg = vi.fn(async () => new Blob(["jpeg-bytes"], { type: "image/jpeg" }))
@@ -78,6 +79,7 @@ vi.stubGlobal(
 )
 
 import FilterPreviewView from "../views/FilterPreviewView.vue"
+const adjustMod = await import("../lib/adjustments/adjustRenderer")
 import { injectExif } from "../lib/exif"
 
 const injectMock = vi.mocked(injectExif)
@@ -101,6 +103,9 @@ describe("FilterPreviewView 本地模式", () => {
   let createdBlobs: Blob[]
 
   beforeEach(() => {
+    // 与 filter-preview-view.spec 同口径：清空主渲染器 mock 的静态实例数组，
+    // 否则跨用例残留会让新用例拿到上一次挂载的渲染器（其 precomputeClarity 已被调用）
+    ;(adjustMod.AdjustRenderer as unknown as { instances: unknown[] }).instances.length = 0
     // jsdom 未实现 canvas.toDataURL（renderThumbs 内部 try/catch 会吞，桩掉避免噪音）
     HTMLCanvasElement.prototype.toDataURL = () => "data:image/jpeg;base64,x"
     // jsdom Blob 无 arrayBuffer()；测试只关心字节是否接到 injectExif，内容无关
@@ -220,5 +225,16 @@ describe("FilterPreviewView 本地模式", () => {
     expect(w.find('[data-test="preview-tier"]').exists()).toBe(false)
     const origBtn = w.findAll("button").find((b) => b.text().includes("原尺寸"))
     expect(origBtn?.exists() ?? false).toBe(false)
+  })
+
+  it("拖入本地图片后触发一次清晰度预计算", async () => {
+    const w = mount(FilterPreviewView)
+    await flushPromises()
+    const r = (adjustMod.AdjustRenderer as unknown as { instances: Array<{ precomputeClarity: ReturnType<typeof vi.fn> }> }).instances[0]
+    expect(r.precomputeClarity).not.toHaveBeenCalled()
+
+    await w.element.dispatchEvent(dropEvent([imageFile("clarity.jpg", [1, 2])]))
+    await flushPromises()
+    expect(r.precomputeClarity).toHaveBeenCalledTimes(1)
   })
 })

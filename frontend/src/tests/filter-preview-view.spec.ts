@@ -28,6 +28,7 @@ vi.mock("../lib/adjustments/adjustRenderer", () => {
     loadLut = vi.fn()
     setAdjustments = vi.fn()
     setCurve = vi.fn()
+    precomputeClarity = vi.fn()
     readFrameRGBA = vi.fn(() => new Uint8ClampedArray(2 * 2 * 4))
     render = vi.fn()
     exportJpeg = vi.fn(async () => new Blob(["x"], { type: "image/jpeg" }))
@@ -1056,5 +1057,29 @@ describe("FilterPreviewView", () => {
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+
+  // 放在 describe 末尾：本用例以 vi.unstubAllGlobals 收尾，前置用例（文件级 Image/fetch
+  // 桩的隐式依赖者）均不自补桩，插到前面会饿死它们的图片加载
+  it("换图预计算清晰度模糊图一次，100% 切档与回适屏不重建", async () => {
+    stubLandscapeImage()
+    stubUrl()
+    const fetchFn = lutsAwareFetch()
+    vi.stubGlobal("fetch", fetchFn)
+    const w = mount(FilterPreviewView)
+    await flushPromises()
+    const r = instances()[0]
+
+    expect(r.precomputeClarity).toHaveBeenCalledTimes(1)
+    // 预计算入参与首次 setImage 是同一张 1600 图引用
+    expect(r.precomputeClarity.mock.calls[0][0]).toBe(r.setImage.mock.calls[0][0])
+
+    await w.get('[data-test="preview-tier"]').trigger("click")
+    await flushPromises()
+    await w.get('[data-test="preview-tier"]').trigger("click")
+    await flushPromises()
+    // 切档只换 unit0 纹理，512 模糊图复用：预计算次数不变
+    expect(r.precomputeClarity).toHaveBeenCalledTimes(1)
+    vi.unstubAllGlobals()
   })
 })

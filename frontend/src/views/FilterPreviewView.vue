@@ -806,6 +806,7 @@ async function loadLocalFile(file: File) {
     name.value = file.name
     lastImg = img
     renderer.setImage(img)
+    renderer.precomputeClarity(img)
     rendererReady.value = true
     renderer.render(0)
     // LUT 列表可能已加载完，补渲小样条
@@ -878,6 +879,7 @@ onMounted(async () => {
       if (cancelled) return
       lastImg = img
       renderer!.setImage(img)
+      renderer!.precomputeClarity(img)
       rendererReady.value = true
       renderer!.render(0)
     } catch {
