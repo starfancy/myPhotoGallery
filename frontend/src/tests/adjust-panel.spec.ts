@@ -13,12 +13,14 @@ function mountPanel(p: Partial<AdjustmentParams> = {}) {
 }
 
 describe("AdjustPanel", () => {
-  it("renders three groups with all fourteen labeled sliders", () => {
+  it("renders four groups with all fifteen labeled sliders", () => {
     const w = mountPanel()
     expect(w.text()).toContain("光效")
     expect(w.text()).toContain("颜色")
     expect(w.text()).toContain("效果")
-    expect(w.findAll('input[type="range"]')).toHaveLength(14)
+    expect(w.text()).toContain("细节")
+    expect(w.text()).toContain("清晰度")
+    expect(w.findAll('input[type="range"]')).toHaveLength(15)
     expect(w.text()).toContain("曝光")
     expect(w.text()).toContain("自然饱和度")
     expect(w.text()).toContain("去雾")
@@ -44,7 +46,7 @@ describe("AdjustPanel", () => {
     // 干净参数下无 dirty，顶部复位按钮必须禁用（jsdom 对禁用按钮不投递 click）
     expect(w.get('button[data-test="reset-all"]').attributes("disabled")).toBeDefined()
     const groupBtns = w.findAll("button[data-group-reset]")
-    expect(groupBtns).toHaveLength(3)
+    expect(groupBtns).toHaveLength(4)
     await groupBtns[0].trigger("click")
     expect(w.emitted("reset-group")![0]).toEqual(["light"])
     // 存在改动后按钮启用，点击发出 reset-all
@@ -65,6 +67,15 @@ describe("AdjustPanel", () => {
     )
     expect(byLabel.exposure.value).toBe("-1")
     expect(byLabel.temperature.value).toBe("42")
-    expect(inputs).toHaveLength(14)
+    expect(inputs).toHaveLength(15)
+  })
+
+  it("清晰度滑块改值发 clarity 字段，双击发 reset-field", async () => {
+    const w = mountPanel()
+    const clarityRow = w.get('[data-field="clarity"]')
+    await clarityRow.find('input[type="range"]').setValue("35")
+    expect(w.emitted("update:modelValue")!.at(-1)).toEqual([{ field: "clarity", value: 35 }])
+    await clarityRow.find('input[type="range"]').trigger("dblclick")
+    expect(w.emitted("reset-field")!.at(-1)).toEqual(["clarity"])
   })
 })

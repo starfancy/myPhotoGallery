@@ -5,10 +5,17 @@ import {
 import { ADJUSTMENT_FIELDS } from "../lib/adjustments/types"
 
 describe("adjustment group definitions", () => {
-  it("covers all fourteen fields exactly once across three groups", () => {
+  it("covers all fifteen fields exactly once across four groups", () => {
     const grouped = ADJUSTMENT_GROUPS.flatMap((g) => g.fields)
-    expect(grouped).toHaveLength(14)
+    expect(grouped).toHaveLength(15)
     expect([...grouped].sort()).toEqual([...ADJUSTMENT_FIELDS].sort())
+  })
+
+  it("细节组仅含清晰度滑块，量纲 -100..100 步进 1", () => {
+    const detail = ADJUSTMENT_GROUPS.find((g) => g.key === "detail")!
+    expect(detail.label).toBe("细节")
+    expect(detail.fields).toEqual(["clarity"])
+    expect(FIELD_META.clarity).toMatchObject({ label: "清晰度", min: -100, max: 100, step: 1 })
   })
 
   it("效果组含去雾/晕影/颗粒四个字段", () => {

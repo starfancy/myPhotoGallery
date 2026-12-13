@@ -1,5 +1,5 @@
 /**
- * 调整面板的滑块分组与字段元数据（Phase 3：光效/颜色/效果三组共十四项；
+ * 调整面板的滑块分组与字段元数据（Phase 4：光效/颜色/效果/细节四组共十五项；
  * 后续参数仍在此追加分组，不改动既有字段顺序）。
  */
 import {
@@ -13,7 +13,7 @@ import {
 } from "./types"
 
 export interface AdjustmentGroupDef {
-  key: "light" | "color" | "effect"
+  key: "light" | "color" | "effect" | "detail"
   label: string
   fields: AdjustmentField[]
 }
@@ -41,6 +41,7 @@ export const FIELD_META: Record<AdjustmentField, FieldMeta> = {
   // 晕影中点量纲按 spec §7 为 0..100（无负值），不复用 SLIDER_MIN
   vignetteMidpoint: { label: "晕影中点", min: 0, max: SLIDER_MAX, step: 1 },
   grainAmount: { label: "颗粒数量", min: GRAIN_MIN, max: GRAIN_MAX, step: 1 },
+  clarity: { label: "清晰度", min: SLIDER_MIN, max: SLIDER_MAX, step: 1 },
 }
 
 export const ADJUSTMENT_GROUPS: AdjustmentGroupDef[] = [
@@ -58,5 +59,10 @@ export const ADJUSTMENT_GROUPS: AdjustmentGroupDef[] = [
     key: "effect",
     label: "效果",
     fields: ["dehaze", "vignetteAmount", "vignetteMidpoint", "grainAmount"],
+  },
+  {
+    key: "detail",
+    label: "细节",
+    fields: ["clarity"],
   },
 ]

@@ -1,12 +1,12 @@
 /**
- * 调色参数类型与 GPU uniform 布局（Phase 3：十四项）。
+ * 调色参数类型与 GPU uniform 布局（Phase 4：十五项）。
  *
  * ADJUSTMENT_FIELDS 的顺序就是 shader 里 u_params[N] 的下标顺序，
  * TS 参考数学（color.ts）与 GLSL（shaderChunks.ts）都以此为唯一契约，
  * 新增参数只能追加在末尾，禁止重排（会使旧 uniform 数据错位）。
  */
 
-/** 十四项调整字段；元组字面量同时给运行时顺序与联合类型。 */
+/** 十五项调整字段；元组字面量同时给运行时顺序与联合类型。 */
 export const ADJUSTMENT_FIELDS = [
   "exposure",
   "contrast",
@@ -23,6 +23,8 @@ export const ADJUSTMENT_FIELDS = [
   "vignetteAmount",
   "vignetteMidpoint",
   "grainAmount",
+  // ---- Phase 4 追加（槽位 14），禁止在这些字段之前插入 ----
+  "clarity",
 ] as const
 
 export type AdjustmentField = (typeof ADJUSTMENT_FIELDS)[number]
@@ -63,6 +65,7 @@ export const DEFAULT_PARAMS: AdjustmentParams = {
   vignetteAmount: 0,
   vignetteMidpoint: 0,
   grainAmount: 0,
+  clarity: 0,
 }
 
 /** 把参数对象按固定顺序摊平成 shader uniform 数组。 */
