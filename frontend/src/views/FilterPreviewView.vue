@@ -62,6 +62,7 @@
             <HistogramPanel :histogram="histogram" />
             <AdjustPanel
               :model-value="adjustParams"
+              :dirty="dirty"
               @update:modelValue="onAdjustUpdate"
               @reset-field="onResetField"
               @reset-group="onResetGroup"
@@ -73,6 +74,19 @@
               @commit="onCurveCommit"
               @reset-channel="onResetChannel"
             />
+            <section class="geom-card">
+              <div class="geom-head">
+                <span>几何</span>
+                <button
+                  type="button"
+                  class="geom-toggle"
+                  data-test="crop-toggle"
+                  :disabled="!rendererReady"
+                  @click="cropMode = !cropMode"
+                >{{ cropMode ? "退出裁剪" : "裁剪" }}</button>
+              </div>
+              <p v-if="cropMode" class="geom-hint">画面上拖框新建裁剪，拖框体移动、拖手柄缩放；工具条旋转与复位</p>
+            </section>
           </template>
         </div>
       </aside>
@@ -95,18 +109,31 @@
         @keydown="onSideKeydown"
       ></div>
       <main class="fp-stage">
-        <canvas
-          ref="canvasEl"
-          class="fp-canvas"
+        <div
+          class="fp-canvas-wrap"
           :class="{ 'is-full': previewTier === 'full' }"
           :style="previewTier === 'full'
             ? { transform: `translate(${panX}px, ${panY}px)` }
             : undefined"
-          @pointerdown="onPanStart"
-          @pointermove="onPanMove"
-          @pointerup="onPanEnd"
-          @pointercancel="onPanEnd"
-        ></canvas>
+        >
+          <canvas
+            ref="canvasEl"
+            class="fp-canvas"
+            @pointerdown="onPanStart"
+            @pointermove="onPanMove"
+            @pointerup="onPanEnd"
+            @pointercancel="onPanEnd"
+          ></canvas>
+          <!-- 裁剪覆盖层仅适屏档挂载：100% 档平移浏览时隐藏，几何效果仍由 shader 承担 -->
+          <CropOverlay
+            v-if="cropMode && rendererReady && previewTier === 'fit'"
+            :geometry="geometry"
+            @update:geometry="onGeometryUpdate"
+            @rotate="onGeometryRotate"
+            @reset="onGeometryReset"
+            @exit="cropMode = false"
+          />
+        </div>
         <div v-if="fallbackMsg" class="fp-fallback">{{ fallbackMsg }}</div>
         <div v-if="isLocal && !rendererReady && !fallbackMsg" class="fp-fallback">
           从上方"选择本地图片"按钮选一张照片，或直接把图片拖到页面（多张时只打开第一张），纯前端处理，不上传服务器
@@ -212,6 +239,7 @@ import { AdjustRenderer } from "../lib/adjustments/adjustRenderer"
 import { useAdjustments } from "../lib/adjustments/useAdjustments"
 import AdjustPanel from "../components/editor/AdjustPanel.vue"
 import CurveEditor from "../components/editor/CurveEditor.vue"
+import CropOverlay from "../components/editor/CropOverlay.vue"
 import HistogramPanel from "../components/editor/HistogramPanel.vue"
 import {
   buildCurveSetLut,
@@ -226,6 +254,12 @@ import {
   type AdjustmentParams,
 } from "../lib/adjustments/types"
 import type { AdjustmentGroupDef } from "../lib/adjustments/groups"
+import {
+  DEFAULT_GEOMETRY,
+  rotateCcw,
+  rotateCw,
+  type GeometryState,
+} from "../lib/adjustments/geometry"
 import type { Histogram } from "../lib/histogram"
 import {
   RESIZE_STEP,
@@ -268,11 +302,14 @@ const sideTab = ref<"lut" | "adjust">("lut")
 const {
   params: adjustParams,
   curves,
+  geometry,
+  dirty,
   scheduleRender,
   resetField,
   resetGroup,
   resetAll: resetAdjustments,
   resetChannel,
+  resetGeometry,
 } = useAdjustments()
 const histogram = ref<Histogram | null>(null)
 let histogramTimer: number | null = null
@@ -280,6 +317,10 @@ let histogramTimer: number | null = null
 let disposed = false
 /** 按住看原图期间暂存的调色参数，松开时整体恢复 */
 const heldParams = ref<AdjustmentParams>({ ...DEFAULT_PARAMS })
+/** 按住看原图期间暂存的几何，松开时整体恢复（geometry 只整体替换不改写，存引用即可） */
+const heldGeometry = ref<GeometryState>({ ...DEFAULT_GEOMETRY })
+/** 裁剪模式：仅控制 CropOverlay 挂载，几何参数本身不受模式开关影响 */
+const cropMode = ref(false)
 
 // ---- 本地模式拖拽选图 ----
 const dragOver = ref(false)
@@ -651,6 +692,8 @@ function onResetGroup(key: AdjustmentGroupDef["key"]): void {
 function onResetAll(): void {
   resetAdjustments()
   renderer?.setCurve(identityCurveLut())
+  // resetAdjustments 已把 composable 的 geometry 复位，同步给渲染器恢复源尺寸 canvas
+  renderer?.setGeometry(geometry.value)
   applyAdjustments()
 }
 
@@ -675,20 +718,48 @@ function onResetChannel(ch: CurveChannel): void {
   uploadCurves()
 }
 
+// ---- 几何（裁剪/旋转）：状态在 composable，rAF 合并上传渲染器 ----
+function applyGeometry(): void {
+  if (disposed) return
+  renderer?.setGeometry(geometry.value)
+  renderer?.render(currentMix)
+  scheduleHistogram()
+}
+
+function onGeometryUpdate(g: GeometryState): void {
+  geometry.value = g
+  scheduleRender(applyGeometry)
+}
+
+function onGeometryRotate(dir: 1 | -1): void {
+  const next = dir === 1 ? rotateCw(geometry.value.rotation) : rotateCcw(geometry.value.rotation)
+  geometry.value = { ...geometry.value, rotation: next }
+  applyGeometry()
+}
+
+function onGeometryReset(): void {
+  resetGeometry()
+  applyGeometry()
+}
+
 function holdStart() {
   if (!renderer) return
   heldMix = currentMix
   heldParams.value = { ...adjustParams.value }
-  // 同时绕过曲线（恒等 LUT）、调色（恒等参数）与 LUT（mix=0），展示未加工原图
+  // geometry 只整体替换不改写，存当前引用；松开时同一引用回传（测试以 toBe 锁定）
+  heldGeometry.value = geometry.value
+  // 同时绕过曲线（恒等 LUT）、调色（恒等参数）、几何（恒等 UV/源尺寸）与 LUT（mix=0），展示未加工原图
   renderer.setCurve(identityCurveLut())
   renderer.setAdjustments({ ...DEFAULT_PARAMS })
+  renderer.setGeometry({ ...DEFAULT_GEOMETRY })
   renderer.render(0)
 }
 function holdEnd() {
   if (heldMix === null || !renderer) return
-  // 完整恢复按住前的曲线、调色参数与 LUT 强度
+  // 完整恢复按住前的曲线、调色参数、几何与 LUT 强度
   renderer.setCurve(buildCurveSetLut(curves.value))
   renderer.setAdjustments(heldParams.value)
+  renderer.setGeometry(heldGeometry.value)
   renderer.render(heldMix)
   heldMix = null
 }
@@ -1048,12 +1119,49 @@ async function renderThumbs() {
   max-width: 100%; max-height: 100%;
   object-fit: contain;
 }
-/* 100% 档：解除适屏约束，按原始像素显示并允许指针拖拽平移 */
-.fp-canvas.is-full {
-  max-width: none; max-height: none;
-  object-fit: none; cursor: grab; touch-action: none;
+/* canvas 包一层 shrink-to-fit 定位容器，裁剪覆盖层据此与画面像素盒对齐 */
+.fp-canvas-wrap {
+  position: relative;
+  display: inline-flex;
+  max-width: 100%;
+  max-height: 100%;
 }
-.fp-canvas.is-full:active { cursor: grabbing; }
+/* 100% 档：解除适屏约束，按原始像素显示并允许指针拖拽平移 */
+.fp-canvas-wrap.is-full {
+  max-width: none; max-height: none;
+  cursor: grab; touch-action: none;
+}
+.fp-canvas-wrap.is-full:active { cursor: grabbing; }
+.geom-card {
+  margin: 8px 12px;
+  border: 1px solid #2e2e2e;
+  border-radius: 8px;
+  padding: 10px;
+  background: rgba(255, 255, 255, 0.02);
+  color: #eee;
+  font-size: 13px;
+}
+.geom-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: #ccc;
+}
+.geom-toggle {
+  background: transparent;
+  border: 1px solid #555;
+  color: #ccc;
+  border-radius: 4px;
+  padding: 2px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.geom-hint {
+  margin: 8px 0 0;
+  color: #888;
+  font-size: 11px;
+  line-height: 1.5;
+}
 .fp-tier-btn {
   padding: 6px 14px; border-radius: 6px; border: 1px solid #444;
   background: #2a2a2a; color: #eee; cursor: pointer;

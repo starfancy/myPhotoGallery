@@ -61,7 +61,11 @@ import {
   type AdjustmentParams,
 } from "../../lib/adjustments/types"
 
-const props = defineProps<{ modelValue: AdjustmentParams }>()
+const props = withDefaults(
+  defineProps<{ modelValue: AdjustmentParams; dirty?: boolean }>(),
+  // Boolean prop 缺省默认是 false，这里显式钉成 undefined，让缺省回退到标量判定
+  { dirty: undefined },
+)
 const emit = defineEmits<{
   (e: "update:modelValue", payload: { field: AdjustmentField; value: number }): void
   (e: "reset-field", field: AdjustmentField): void
@@ -69,7 +73,12 @@ const emit = defineEmits<{
   (e: "reset-all"): void
 }>()
 
-const isDirty = computed(() => ADJUSTMENT_FIELDS.some((f) => props.modelValue[f] !== 0))
+// 视图传入的 dirty 含曲线与几何（Phase 5）；独立单测不传时回退为仅标量参数判定
+const isDirty = computed(() =>
+  props.dirty === undefined
+    ? ADJUSTMENT_FIELDS.some((f) => props.modelValue[f] !== 0)
+    : props.dirty,
+)
 
 function onInput(field: AdjustmentField, raw: string): void {
   emit("update:modelValue", { field, value: Number(raw) })

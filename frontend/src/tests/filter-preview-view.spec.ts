@@ -29,6 +29,7 @@ vi.mock("../lib/adjustments/adjustRenderer", () => {
     setAdjustments = vi.fn()
     setCurve = vi.fn()
     precomputeClarity = vi.fn()
+    setGeometry = vi.fn()
     readFrameRGBA = vi.fn(() => new Uint8ClampedArray(2 * 2 * 4))
     render = vi.fn()
     exportJpeg = vi.fn(async () => new Blob(["x"], { type: "image/jpeg" }))
@@ -1080,6 +1081,110 @@ describe("FilterPreviewView", () => {
     await flushPromises()
     // 切档只换 unit0 纹理，512 模糊图复用：预计算次数不变
     expect(r.precomputeClarity).toHaveBeenCalledTimes(1)
+    vi.unstubAllGlobals()
+  })
+
+  it("几何：裁剪开关挂载/卸载 CropOverlay，100% 档隐藏覆盖层", async () => {
+    stubLandscapeImage()
+    stubUrl()
+    vi.stubGlobal("fetch", lutsAwareFetch())
+    const w = mount(FilterPreviewView)
+    await flushPromises()
+    await w.findAll('[data-test="side-tab"]')[1].trigger("click")
+    await flushPromises()
+    expect(w.findComponent({ name: "CropOverlay" }).exists()).toBe(false)
+
+    await w.get('[data-test="crop-toggle"]').trigger("click")
+    await flushPromises()
+    expect(w.findComponent({ name: "CropOverlay" }).exists()).toBe(true)
+    expect(w.get('[data-test="crop-toggle"]').text()).toContain("退出裁剪")
+
+    // 进 100% 档：覆盖层隐藏（几何仍在渲染器上），回适屏重新出现
+    await w.get('[data-test="preview-tier"]').trigger("click")
+    await flushPromises()
+    expect(w.findComponent({ name: "CropOverlay" }).exists()).toBe(false)
+    await w.get('[data-test="preview-tier"]').trigger("click")
+    await flushPromises()
+    expect(w.findComponent({ name: "CropOverlay" }).exists()).toBe(true)
+
+    await w.get('[data-test="crop-done"]').trigger("click")
+    expect(w.findComponent({ name: "CropOverlay" }).exists()).toBe(false)
+    vi.unstubAllGlobals()
+  })
+
+  it("几何：覆盖层旋转/复位/更新事件经 geometry.ts 进入渲染器 setGeometry", async () => {
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      cb(0); return 1
+    })
+    stubLandscapeImage()
+    vi.stubGlobal("fetch", lutsAwareFetch())
+    const w = mount(FilterPreviewView)
+    await flushPromises()
+    const r = instances()[0]
+    await w.findAll('[data-test="side-tab"]')[1].trigger("click")
+    await w.get('[data-test="crop-toggle"]').trigger("click")
+    await flushPromises()
+
+    await w.get('[data-test="crop-rotate-cw"]').trigger("click")
+    let g = r.setGeometry.mock.calls.at(-1)[0]
+    expect(g.rotation).toBe(90)
+    await w.get('[data-test="crop-rotate-ccw"]').trigger("click")
+    g = r.setGeometry.mock.calls.at(-1)[0]
+    expect(g.rotation).toBe(0)
+
+    // 裁剪更新（rAF 已同步化）
+    const overlay = w.findComponent({ name: "CropOverlay" })
+    overlay.vm.$emit("update:geometry", {
+      rotation: 0, crop: { x: 0.1, y: 0.1, w: 0.5, h: 0.5 },
+    })
+    await flushPromises()
+    g = r.setGeometry.mock.calls.at(-1)[0]
+    expect(g.crop).toEqual({ x: 0.1, y: 0.1, w: 0.5, h: 0.5 })
+
+    // 复位按钮回默认几何
+    await w.get('[data-test="crop-reset"]').trigger("click")
+    g = r.setGeometry.mock.calls.at(-1)[0]
+    expect(g).toEqual({ rotation: 0, crop: null })
+    vi.unstubAllGlobals()
+  })
+
+  it("几何：全部复位把 DEFAULT_GEOMETRY 同步给渲染器", async () => {
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      cb(0); return 1
+    })
+    stubLandscapeImage()
+    vi.stubGlobal("fetch", lutsAwareFetch())
+    const w = mount(FilterPreviewView)
+    await flushPromises()
+    const r = instances()[0]
+    await w.findAll('[data-test="side-tab"]')[1].trigger("click")
+    await w.get('[data-test="crop-toggle"]').trigger("click")
+    await w.get('[data-test="crop-rotate-cw"]').trigger("click")
+    expect(r.setGeometry.mock.calls.at(-1)[0].rotation).toBe(90)
+
+    await w.get('[data-test="reset-all"]').trigger("click")
+    await flushPromises()
+    expect(r.setGeometry.mock.calls.at(-1)[0]).toEqual({ rotation: 0, crop: null })
+    vi.unstubAllGlobals()
+  })
+
+  it("几何：按住看原图临时传 DEFAULT_GEOMETRY，松开恢复裁剪几何", async () => {
+    stubLandscapeImage()
+    vi.stubGlobal("fetch", lutsAwareFetch())
+    const w = mount(FilterPreviewView)
+    await flushPromises()
+    const r = instances()[0]
+    await w.findAll('[data-test="side-tab"]')[1].trigger("click")
+    await w.get('[data-test="crop-toggle"]').trigger("click")
+    await w.get('[data-test="crop-rotate-cw"]').trigger("click")
+    const held = r.setGeometry.mock.calls.at(-1)[0]
+    expect(held.rotation).toBe(90)
+
+    const holdBtn = w.findAll("button").find((b) => b.text().includes("按住看原图"))!
+    await holdBtn.trigger("pointerdown")
+    expect(r.setGeometry.mock.calls.at(-1)[0]).toEqual({ rotation: 0, crop: null })
+    await holdBtn.trigger("pointerup")
+    expect(r.setGeometry.mock.calls.at(-1)[0]).toBe(held)
     vi.unstubAllGlobals()
   })
 })

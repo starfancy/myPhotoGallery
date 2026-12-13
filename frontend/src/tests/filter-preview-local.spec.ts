@@ -17,6 +17,7 @@ vi.mock("../lib/adjustments/adjustRenderer", () => {
     loadLut = vi.fn()
     setAdjustments = vi.fn()
     precomputeClarity = vi.fn()
+    setGeometry = vi.fn()
     readFrameRGBA = vi.fn(() => new Uint8ClampedArray(2 * 2 * 4))
     render = vi.fn()
     exportJpeg = vi.fn(async () => new Blob(["jpeg-bytes"], { type: "image/jpeg" }))
