@@ -36,7 +36,40 @@ log = logging.getLogger("myphoto.tagger")
 #   归一化不 bump 它，所以不能靠 face 行自己的戳判别 bbox 年代（见 bbox_is_normalized）。
 TAG_MODEL_VERSION = "clip-v6-scene-abstain"
 CLIP_MODEL_VERSION = "clip-vit-b32-v2"
-FACE_MODEL_VERSION = "w600k-mbf-v1"
+# v2：人脸质量门上线（姿态几何门 + 真人/非真人 CLIP 语义门）。识别模型本身
+# 未换，但落库行的语义变了（新增 quality_status/landmarks/clip_margin），
+# 按管线变更 bump，face-refresh 据此区分新旧行。
+FACE_MODEL_VERSION = "w600k-mbf-v2-pose-gate"
+
+# 人脸语义门 prompt（prototypes/face_pose_gate_probe.py 直接复用，禁止单边改）。
+# 真人组强调真实皮肤质感，非真人组覆盖图库实测的主要假脸来源。
+FACE_REAL_PROMPTS = [
+    "a close-up photo of a real human face",
+    "a photo of a real person face with natural skin texture",
+]
+FACE_NONREAL_PROMPTS = [
+    "a close-up of a stone statue face, human sculpture",
+    "a Buddhist or Bodhisattva statue face, religious sculpture",
+    "a face in a painting or drawing",
+    "a close-up of a doll or mannequin face",
+    "a person wearing a costume mask",
+]
+
+# 质量门阈值（2026-12 全库探针 1,914 脸 + 边界裁片肉眼复核定标，
+# 脚本 prototypes/face_pose_gate_probe.py / face_gate_review_export.py /
+# person_containment_probe.py）：
+# - max_yaw=0.40：样本姿态门剔除 24.1%（含 9.0% 关键点坍缩/垂直结构硬错误）；
+#   yaw 0.45+ 的复核裁片已不可辨认，0.28~0.40 的 3/4 侧脸仍可辨认，保留。
+# - margin=-0.02：进入语义门的脸中再剔约 21%。肉眼复核普通层低 margin 裁片
+#   16 张：11 张雕塑/画像/面具、1 张衣物褶皱误检、4 张口罩/虚糊脸（身份本就
+#   不可靠）；margin>=0 的"嫌疑"裁片则多为真游客。阈值放宽到 0 会误伤 15%
+# 真人脸，收紧到 -0.03 对雕像的捕获率从 67% 掉到 52%，-0.02 是甜点。
+# - 超小弱检测规则 B（面积<0.0005 且置信<0.65）见 face_quality.FACE_MIN_*，
+#   来自 P804 灯笼垃圾簇复盘，额外剔除约 18.9% 的过几何门检测。
+FACE_POSE_MAX_YAW = 0.40
+FACE_CLIP_MARGIN_MIN = -0.02
+# 语义门裁框相对人脸框的外扩比例（与 routes/tags.py 缩略图外扩同量级）。
+_FACE_CROP_MARGIN = 0.25
 
 # 归一化 [0,1] bbox 自 clip-v3 起引入；未来 bump 版本戳若仍保持归一化几何，
 # 必须把新戳追加进此集合（精确相等会在 bump 后静默退回像素解释）。
@@ -149,7 +182,18 @@ class FaceResult:
     # EXIF 转正的图像。分数与解码分辨率无关（大 JPEG 可能按 DCT 半分辨率解码）。
     bbox: tuple[float, float, float, float]
     confidence: float
-    embedding: np.ndarray  # 512 维 float32，已 L2 归一化
+    # 512 维 float32。合格脸已 L2 归一化；姿态硬错误脸不跑识别，为零向量。
+    embedding: np.ndarray
+    # 5 关键点归一化扁平元组 (x0,y0,...,x4,y4)，与 bbox 同坐标约定。
+    landmarks: tuple[float, ...] | None = None
+    # 真人 − 非真人 CLIP margin；姿态硬错误/侧脸拒绝时为 None。
+    clip_margin: float | None = None
+    # "ok" 可参与聚类；"rejected:<reason>" 被质量门剔除（持久化但不聚类）。
+    quality_status: str = "ok"
+
+    @property
+    def accepted(self) -> bool:
+        return self.quality_status == "ok"
 
 
 @dataclass(frozen=True)
@@ -286,6 +330,7 @@ class Tagger:
         self._clip_proc = None
         self._clip_visual = None          # openvino 计划：编译模型
         self._clip_visual_ort = None      # cuda 计划：ORT 会话
+        self._clip_text_compiled = None   # text 塔编译模型（embed_text 复用）
         self._clip_text_emb = None        # (N_prompts, 512) L2 归一化
         self._flat_prompts: list[tuple[str, str, str]] = []
         self._yolo_compiled = None        # openvino 计划
@@ -293,6 +338,8 @@ class Tagger:
         self._yolo_input = None
         self._scrfd = None
         self._recog = None
+        self._face_real_text = None       # 语义门真人 prompt 向量
+        self._face_nonreal_text = None    # 语义门非真人 prompt 向量
 
     # ---------- 可用性（不加载模型） ----------
 
@@ -371,6 +418,8 @@ class Tagger:
 
         # text 塔始终 OpenVINO CPU：只在加载时预计算一次提示词向量，不进单张热路径
         text_compiled = core.compile_model(str(md / "clip-ov" / "text.xml"), "CPU")
+        # 保留编译句柄：embed_text 对自定义 prompt（如真人/雕像语义门）现场编码
+        self._clip_text_compiled = text_compiled
         tok = self._clip_proc(
             text=[p[2] for p in self._flat_prompts],
             padding="max_length", max_length=77, truncation=True, return_tensors="np",
@@ -381,6 +430,9 @@ class Tagger:
         })
         text_emb = next(iter(out.values()))
         self._clip_text_emb = text_emb / np.linalg.norm(text_emb, axis=-1, keepdims=True)
+        # 人脸语义门文本向量：加载期编码一次，热路径每张脸只跑一次视觉塔
+        self._face_real_text = self._embed_text_locked(FACE_REAL_PROMPTS)
+        self._face_nonreal_text = self._embed_text_locked(FACE_NONREAL_PROMPTS)
 
         if is_cuda:
             import onnxruntime as ort
@@ -497,6 +549,55 @@ class Tagger:
             decision = decide_scene(sims, self._flat_prompts)
             return decision.major, decision.minor, decision.score
 
+    def embed_text(self, texts: list[str]) -> np.ndarray:
+        """任意文本 prompt → L2 归一化向量 (N, 512)。
+
+        分层体系外的语义判别（人脸门的真人/雕像 prompt、原型探针）走这里，
+        不必把临时 prompt 塞进 HIERARCHY。
+        """
+        with self._lock:
+            self._ensure_loaded()
+            return self._embed_text_locked(texts)
+
+    def embed_image(self, image: PILImage.Image) -> np.ndarray:
+        """单张 PIL 图 → L2 归一化 CLIP 图像向量 (512,)。
+
+        与场景分类同一预处理（最短边 224 + CLIPProcessor），可直接与
+        embed_text 的结果做 cosine。
+        """
+        with self._lock:
+            self._ensure_loaded()
+            return self._embed_image_locked(image)
+
+    def _embed_text_locked(self, texts: list[str]) -> np.ndarray:
+        tok = self._clip_proc(
+            text=list(texts),
+            padding="max_length", max_length=77, truncation=True, return_tensors="np",
+        )
+        out = self._clip_text_compiled({
+            "input_ids": tok["input_ids"].astype(np.int32),
+            "attention_mask": tok["attention_mask"].astype(np.int32),
+        })
+        emb = next(iter(out.values()))
+        return emb / np.linalg.norm(emb, axis=-1, keepdims=True)
+
+    def _embed_image_locked(self, image: PILImage.Image) -> np.ndarray:
+        # 与 _clip_scene 同几何；调用方若已持锁（tag 热路径内的人脸门）
+        # 必须直接调本方法，不可走带锁的 embed_image（threading.Lock 不可重入）。
+        rgb = image if image.mode == "RGB" else image.convert("RGB")
+        small = resize_shortest_edge(rgb, CLIP_SHORTEST_EDGE)
+        x = self._clip_proc(images=small, return_tensors="np")
+        pixel_values = x["pixel_values"].astype(np.float32)
+        if self.backend_plan == "cuda":
+            emb = self._clip_visual_ort.run(
+                None, {self._clip_visual_ort.get_inputs()[0].name: pixel_values},
+            )[0]
+        else:
+            out = self._clip_visual({self._clip_visual.inputs[0]: pixel_values})
+            emb = next(iter(out.values()))
+        emb = emb / np.linalg.norm(emb, axis=-1, keepdims=True)
+        return emb.reshape(-1)
+
     def _clip_scene(
         self, rgb: PILImage.Image,
     ) -> tuple[str | None, str | None, float, np.ndarray]:
@@ -568,9 +669,25 @@ class Tagger:
     def _extract_faces(
         self, rgb: PILImage.Image, person_boxes: list[tuple[int, int, int, int]],
     ) -> list[FaceResult]:
-        """InsightFace 检测 + 对齐 + embedding。person_boxes 仅用于决定是否
-        有人（V1：全图跑 SCRFD，不按 person 框裁剪）。"""
+        """InsightFace 检测 + 质量门 + 对齐 + embedding。
+
+        person_boxes 仅用于决定是否有人（V1：全图跑 SCRFD，不按 person 框裁剪）。
+        质量门三道（face_quality.py 统一判定 decide_quality_status），被拒脸
+        仍落库但 quality_status 标 rejected、不参与聚类：
+        - 几何硬错误（关键点坍缩/垂直结构违反）：embedding 无身份信息，跳过
+          识别模型，存零向量；
+        - 大侧脸 profile_yaw / 超小弱检测 tiny_lowconf：对齐仍有效，照算
+          embedding 但不花 CLIP 预算，放宽阈值时无需重跑；
+        - 姿态与尺寸都合格再跑 CLIP 语义门，雕像/画像/玩偶等非真人脸标
+          non_real_face。
+        """
         from insightface.utils import face_align
+
+        from myphoto.services.face_quality import (
+            compute_pose_metrics,
+            decide_quality_status,
+            evaluate_pose,
+        )
 
         arr = np.asarray(rgb)[:, :, ::-1]  # RGB → BGR
         bboxes, kps = self._scrfd.detect(arr, det_thresh=_FACE_DET_THRESHOLD)
@@ -578,20 +695,87 @@ class Tagger:
         for j in range(len(bboxes)):
             box = bboxes[j][:4]
             conf = float(bboxes[j][4])
-            aligned = face_align.norm_crop(arr, kps[j], image_size=112)
+            # box 在 rgb（可能是 DCT 半分辨率解码图）的像素空间；归一化为分数，
+            # 落库后由 cover 路由按全分辨率转正原图还原（奇数边草稿不是精确 2x）。
+            box_f = (float(box[0]), float(box[1]), float(box[2]), float(box[3]))
+            kps_j = kps[j]
+            landmarks_norm = normalize_landmarks(kps_j, rgb.size)
+            decision = evaluate_pose(
+                compute_pose_metrics(kps_j, box_f, rgb.size),
+                max_yaw=FACE_POSE_MAX_YAW,
+            )
+            if not decision.accepted and decision.reason != "profile_yaw":
+                # 硬错误：关键点本身不可信，识别向量只会给聚类喂噪声
+                faces.append(FaceResult(
+                    bbox=normalize_bbox(box_f, rgb.size),
+                    confidence=conf,
+                    embedding=np.zeros(512, dtype=np.float32),
+                    landmarks=landmarks_norm,
+                    clip_margin=None,
+                    quality_status=f"rejected:{decision.reason}",
+                ))
+                continue
+
+            aligned = face_align.norm_crop(arr, kps_j, image_size=112)
             blob = aligned.transpose(2, 0, 1).astype(np.float32)
             blob = (blob - 127.5) / 127.5
             blob = blob[None, ...]
             emb = self._recog.run(None, {self._recog.get_inputs()[0].name: blob})[0][0]
             emb = emb / np.linalg.norm(emb)
-            # box 在 rgb（可能是 DCT 半分辨率解码图）的像素空间；归一化为分数，
-            # 落库后由 cover 路由按全分辨率转正原图还原（奇数边草稿不是精确 2x）。
-            box_f = (float(box[0]), float(box[1]), float(box[2]), float(box[3]))
+
+            # 统一判定（margin=None 先看姿态/尺寸两道）：侧脸与超小弱检测
+            # 都不花 CLIP 预算，直接落 rejected。
+            pre_status = decide_quality_status(
+                decision.metrics, conf, None,
+                max_yaw=FACE_POSE_MAX_YAW,
+                clip_margin_min=FACE_CLIP_MARGIN_MIN,
+            )
+            if pre_status != "ok":
+                faces.append(FaceResult(
+                    bbox=normalize_bbox(box_f, rgb.size),
+                    confidence=conf, embedding=emb,
+                    landmarks=landmarks_norm,
+                    clip_margin=None,
+                    quality_status=pre_status,
+                ))
+                continue
+
+            clip_margin = self._semantic_gate_margin(rgb, box_f)
+            status = decide_quality_status(
+                decision.metrics, conf, clip_margin,
+                max_yaw=FACE_POSE_MAX_YAW,
+                clip_margin_min=FACE_CLIP_MARGIN_MIN,
+            )
             faces.append(FaceResult(
                 bbox=normalize_bbox(box_f, rgb.size),
                 confidence=conf, embedding=emb,
+                landmarks=landmarks_norm,
+                clip_margin=clip_margin,
+                quality_status=status,
             ))
         return faces
+
+    def _semantic_gate_margin(
+        self, rgb: PILImage.Image, box: tuple[float, float, float, float],
+    ) -> float:
+        """人脸裁框的 CLIP 语义门 margin = 真人组最高分 − 非真人组最高分。
+
+        调用方已持 self._lock（tag 热路径），故走 _locked 变体；裁框外扩
+        _FACE_CROP_MARGIN，给 CLIP 一点材质/语境上下文。
+        """
+        w, h = rgb.size
+        x1, y1, x2, y2 = box
+        bw, bh = x2 - x1, y2 - y1
+        crop = rgb.crop((
+            max(0, int(x1 - bw * _FACE_CROP_MARGIN)),
+            max(0, int(y1 - bh * _FACE_CROP_MARGIN)),
+            min(w, int(x2 + bw * _FACE_CROP_MARGIN)),
+            min(h, int(y2 + bh * _FACE_CROP_MARGIN)),
+        ))
+        emb = self._embed_image_locked(crop)
+        real_score = float((emb @ self._face_real_text.T).max())
+        nonreal_score = float((emb @ self._face_nonreal_text.T).max())
+        return real_score - nonreal_score
 
 
 def normalize_bbox(
@@ -607,6 +791,19 @@ def normalize_bbox(
     w, h = size
     x1, y1, x2, y2 = box
     return x1 / w, y1 / h, x2 / w, y2 / h
+
+
+def normalize_landmarks(
+    kps: np.ndarray, size: tuple[int, int],
+) -> tuple[float, ...]:
+    """5 关键点 (5,2) 像素坐标 → 扁平归一化元组 (x0,y0,...,x4,y4)。
+
+    与 normalize_bbox 同一套分数约定（x 除宽、y 除高），落库为 JSON 数组；
+    调阈值时可直接从库行重算几何门，不必重跑 SCRFD。
+    """
+    w, h = size
+    kps = np.asarray(kps, dtype=np.float64).reshape(5, 2)
+    return tuple(float(v) for pt in kps for v in (pt[0] / w, pt[1] / h))
 
 
 def bbox_is_normalized(tag_model_version: str | None) -> bool:

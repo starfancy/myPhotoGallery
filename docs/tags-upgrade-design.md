@@ -493,3 +493,131 @@ scan_on_import = true       # 扫描时对新增/变化图片【同步】打标�
 | 无 GPU / 3060 机器没 OpenVINO | Tagger 自动探测 GPU→CPU fallback；onnxruntime 作为人脸识别后端 |
 | 照片被修改后旧标签残留 | `tagged_sha1` 联动校验，hash 变了强制重打 |
 | 人脸簇重聚类丢失用户命名 | 增量聚类优先复用已有簇 ID，不自动合并 |
+| 侧脸/背面/雕像脸污染聚类（2026-12 实测最大簇混入 1899 张） | 人脸质量门（§10）：几何门 + CLIP 语义门双保险，剔除行落库但不聚类 |
+
+## 10. 人脸质量门（2026-12 新增）
+
+### 10.1 问题
+
+SCRFD 对大侧脸、后脑勺、镜面反射也出框，ArcFace（w600k_mbf）在这些
+姿态下的 embedding 近似噪声，贪心聚类（cosine > 0.5）互相碰撞，导致不同
+的人被并簇；雕像、壁画、玩偶、面具等非真人脸正面且对称，几何上与真人无
+异，同样产出向量并挂进人物簇。
+
+### 10.2 两道门控（`face_quality.py` + `tagger.py`）
+
+1. **几何门（纯关键点，无需额外模型）**：SCRFD 的 5 个关键点（双眼、
+   鼻尖、双嘴角）本就用于对齐，顺带计算尺度无关的几何度量：
+   - `yaw` = 鼻尖相对双眼中点的横向偏移 / 瞳距，`abs(yaw) > 0.40` 拒绝
+     （`rejected:profile_yaw`，仍算 embedding 留作阈值放宽时免重跑）；
+   - 垂直结构硬错误：眼必须在鼻上、鼻必须在嘴上（`vertical_structure`）；
+   - 瞳距 / 脸框宽 < 0.15 判关键点坍缩（`degenerate_landmarks`），跳过
+     识别模型，存零向量。
+2. **超小弱检测门（规则 B，2026-12 复盘 P804 灯笼垃圾簇后新增）**：
+   `face_area_ratio < 0.0005`（16MP 图上约 89px 边长）**且** SCRFD
+   置信度 `< 0.65` 判 `rejected:tiny_lowconf`。两条件取 AND——高置信
+   小脸（探针复核为可辨认的人群真脸）与大脸低置信都保留；纯面积门槛
+   会误伤 23%~51% 检测，AND 后仅 18.9%。
+3. **CLIP 语义门（仅姿态与尺寸都合格的脸）**：人脸裁框外扩 25% 后过
+   CLIP 视觉塔，margin = 真人 prompt 最高分 − 非真人 prompt 最高分，
+   `margin < -0.02` 判 `rejected:non_real_face`。prompt 常量为
+   `FACE_REAL_PROMPTS` / `FACE_NONREAL_PROMPTS`，探针与生产共用，禁止
+   单边修改。
+
+三道门的统一入口是 `face_quality.decide_quality_status`，推理热路径与
+存量重判定共用，禁止两边各写一套规则。
+
+被拒人脸**仍然落库**（`face_embeddings.quality_status='rejected:<reason>'`，
+`cluster_id` 恒 NULL），不删除原始检测，便于审计与未来调阈；聚类与人物页
+三个 API 一律过滤 `quality_status='ok'`。
+
+### 10.3 阈值回测依据（1,914 脸抽样，探针 + 肉眼复核）
+
+脚本：`prototypes/face_pose_gate_probe.py`（分层抽样：雕像嫌疑/低置信/
+最大污染簇/随机）、`face_gate_review_export.py`（弱标签切片肉眼复核）。
+
+- 几何门在样本上剔除 24.1%（含 9.0% 硬错误）；yaw 0.45+ 复核裁片已不可
+  辨认，0.28~0.40 的 3/4 侧脸仍可辨认。
+- 语义门对过几何门的脸再剔约 21%。普通层低 margin 复核 16 张：11 张
+  雕塑/画像/面具、1 张衣物褶皱误检、4 张口罩/虚糊脸（身份本就不可靠）；
+  margin ≥ 0 的"嫌疑"裁片多为真游客（整图弱标签双向都有噪声）。
+- margin 尺度被压缩在 ±0.05 内：阈值放到 0 会误伤 15% 真人脸，收紧到
+  -0.03 对雕像捕获率从 67% 降到 52%，-0.02 为甜点。
+- 规则 B 来自 P804 复盘：该簇 26 张脸多为全图占比 0.02%~0.2% 的弱检测，
+  灯笼/杂物与人群小真脸的噪声向量互相碰撞成垃圾簇。验证过"脸框必须在
+  YOLO person 框内"不可行（对照组 17% 真人群像脸因遮挡不在框内），
+  面积 AND 置信度是误伤最小的可行规则，牺牲品复核为 30~60px 软糊小脸。
+
+### 10.4 Schema 变更（轻量列迁移，旧库启动自动升级）
+
+`face_embeddings` 新增：`landmarks TEXT`（归一化 5 点 JSON，调几何阈
+可免重跑检测）、`clip_margin REAL`、`quality_status TEXT NOT NULL
+DEFAULT 'ok'`（legacy 行自动回填 ok）。人脸模型戳 bump 为
+`w600k-mbf-v2-pose-gate`。
+
+### 10.5 存量清洗 CLI
+
+```bash
+# 1. dry-run：全量推理但不写库，先看全库逐状态统计与剔除率
+myphoto tag face-refresh
+# 2. 先自动备份（db/app.db.bak-face-refresh-<ts>），再写库并全量重建聚类
+myphoto tag face-refresh --apply --recluster
+# 可选范围：--gallery G / --folder 子路径 / --limit N（调试）
+
+# 新增门控规则后免全库重打：用已存 landmarks/bbox/confidence/clip_margin
+# 重判状态（不加载模型，1.9 万行秒级完成），先 dry-run 看状态迁移矩阵
+myphoto tag face-refresh --reapply-gates
+# 确认数字后写库并重建聚类（--apply 仍会先自动备份）
+myphoto tag face-refresh --reapply-gates --apply --recluster
+```
+
+`--reapply-gates` 只对当前 `ok` 行加严：历史拒绝行基于推理期完整像素
+数据判定，归一化空间重算只是等价近似，其浮点边界翻转不写回。
+
+### 10.6 簇分裂与人工合并（2026-12 复盘 P004/P293）
+
+贪心单遍聚类没有合并阶段：一张脸在入簇时刻与所有已分配脸的 cosine
+都不超过 0.5 就只能新开簇，之后即使出现桥接两个簇的脸，分裂也不会
+自愈。P004/P293 即此案例——同一人 2011–2013 年的老照片与 2021 年后
+的新照片分两簇，跨簇 94%~96% 的成员本可互相匹配，质心 cosine 0.815。
+
+全库校准：4,635 个簇的最近邻质心相似度中位数 0.378、P99=0.634，
+sim>0.75 的簇对仅 5 个，高精度区间适合做**候选提示**而非自动合并
+（§8.3 既定原则：合并必须人工确认）：
+
+```bash
+myphoto tag merge-candidates [--threshold 0.75]   # 只读，列疑似分裂簇对
+myphoto tag merge P293 P004                       # dry-run 预览移动人脸数
+myphoto tag merge P293 P004 --apply               # 先备份再合并，P004 保留
+```
+
+合并语义：源簇全部 `ok` 脸改挂目标簇、删除源簇行；目标簇无命名而源簇
+有命名时名字带过去；代表脸重选为合并后置信度最高的合格脸；审计日志
+记录 `tag_cluster_merge`。
+
+### 10.7 低内聚垃圾簇与人工解散（2026-12 复盘 P010/P067/P355/P052）
+
+贪心聚类的链式聚合：噪声 embedding（远景/模糊脸，即使 SCRFD 置信不低）
+在扫描中靠偶然的 >0.5 碰撞被串成单条连通链——A 像 B、B 像 C，首尾毫无
+关系却同属一簇。单脸规则（规则 B）拦不住，因为成员面积常在 0.0005 门槛
+之上；连通分量拆簇也无效（全簇恰好一条链）。
+
+簇级判据 **pair_gt05**（簇内成员对 cosine>0.5 的比例）直接度量内聚度：
+真人簇接近 1，垃圾簇 <0.15。全库校准（4634 簇，>=5 张的 206 个）：
+pair_gt05<0.2 与下一档 0.27 间有自然断层，仅 4 簇 222 张脸（占 ok 脸
+1.9%）。
+
+```bash
+myphoto tag audit-clusters [--threshold 0.2]   # 只读，列低内聚簇
+myphoto tag dissolve P010                       # dry-run 预览
+myphoto tag dissolve P010 --apply               # 先备份再解散
+```
+
+解散语义：成员标 `rejected:low_cohesion`、`cluster_id` 置 NULL、删除簇
+行；原始检测与向量留库可审计，永不参与聚类（聚类只认 `ok`），未来调阈
+可经 `reapply-gates` 恢复；审计日志记录 `tag_cluster_dissolve`。
+
+`--apply` 的第一步永远是 sqlite online backup（WAL 也能一致拷贝），之后
+才写库；`face-refresh` 只替换 `face_embeddings`，不碰场景标签与图像向量；
+`--recluster` 清空簇表与簇分配，仅对 `ok` 人脸重新聚类。当前库无已命名簇
+（2026-12 核查），重建无命名损失。

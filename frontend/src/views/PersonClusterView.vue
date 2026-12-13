@@ -1,7 +1,7 @@
 <script setup lang="ts">
 /** 人物簇页（tags Phase 3 §4.4）：左侧簇列表（按照片数降序），右侧选中簇
  *  的照片按年/月分组，组内使用与图库一致的 justified 网格。点击簇名可重命名。 */
-import { computed, onMounted, ref, watch } from "vue"
+import { computed, onMounted, onUnmounted, ref, watch } from "vue"
 import { useRouter } from "vue-router"
 import AppHeader from "../components/AppHeader.vue"
 import JustifiedGrid from "../components/JustifiedGrid.vue"
@@ -27,6 +27,24 @@ interface Group { year: number; month: number; images: ClusterImage[] }
 const clusters = ref<Cluster[]>([])
 const groups = ref<Group[]>([])
 const selectedId = ref<string>("")
+
+/**
+ * 渲染窗口：簇可能有数千个，全量 v-for 会把所有缩略图 <img> 挂进 DOM，
+ * 原生 loading="lazy" 在长滚动列表里仍会陆续放行几乎全部请求，且每个
+ * face.jpg 都是服务端现场渲染。任何时候只挂载前 renderCount 行，触底
+ * （IntersectionObserver 哨兵）再追加一页，把首屏图片请求限制在一页内。
+ */
+const RENDER_PAGE = 80
+const renderCount = ref(RENDER_PAGE)
+const visibleClusters = computed(() => clusters.value.slice(0, renderCount.value))
+const sentinelRef = ref<HTMLElement | null>(null)
+let sentinelObserver: IntersectionObserver | null = null
+
+/** 保证选中簇落在渲染窗口内（重命名/删除后重拉列表时选中项可能在首页之外）。 */
+function expandToInclude(cid: string) {
+  const idx = clusters.value.findIndex((c) => c.cluster_id === cid)
+  if (idx >= 0 && idx >= renderCount.value) renderCount.value = idx + 1
+}
 const loading = ref(false)
 const renaming = ref(false)
 const renameInput = ref("")
@@ -47,8 +65,11 @@ async function loadClusters() {
   loadError.value = ""
   try {
     clusters.value = await apiGet<Cluster[]>("/api/tags/clusters")
+    renderCount.value = RENDER_PAGE
     if (!selectedId.value && clusters.value.length) {
       selectCluster(clusters.value[0].cluster_id)
+    } else if (selectedId.value) {
+      expandToInclude(selectedId.value)
     }
   } catch (err) {
     loadError.value = err instanceof Error ? err.message : "加载失败"
@@ -61,6 +82,7 @@ function clusterLabel(c: Cluster) {
 
 async function selectCluster(cid: string) {
   selectedId.value = cid
+  expandToInclude(cid)
   loading.value = true
   try {
     const r = await apiGet<{ groups: Group[]; total: number }>(
@@ -136,7 +158,33 @@ async function onImageDeleted(id: number) {
   }
 }
 
-onMounted(loadClusters)
+onMounted(() => {
+  // jsdom/老环境没有 IntersectionObserver 时退化为只渲染首页
+  if (typeof IntersectionObserver !== "undefined") {
+    sentinelObserver = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((e) => e.isIntersecting)) return
+        renderCount.value = Math.min(
+          renderCount.value + RENDER_PAGE,
+          clusters.value.length,
+        )
+      },
+      // 提前 300px 触发，滚到底部前就把下一页挂好
+      { rootMargin: "300px 0px" },
+    )
+    // 哨兵在簇数据加载后才渲染，节点出现时再开始观察
+    watch(
+      sentinelRef,
+      (el) => {
+        if (el) sentinelObserver?.observe(el)
+      },
+      { flush: "post" },
+    )
+  }
+  loadClusters()
+})
+
+onUnmounted(() => sentinelObserver?.disconnect())
 </script>
 
 <template>
@@ -159,7 +207,7 @@ onMounted(loadClusters)
                  max-h-[calc(100vh-93px)] md:max-h-[calc(100vh-77px)]"
         >
           <button
-            v-for="c in clusters"
+            v-for="c in visibleClusters"
             :key="c.cluster_id"
             type="button"
             class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm"
@@ -178,6 +226,15 @@ onMounted(loadClusters)
             <span class="min-w-0 flex-1 truncate">{{ clusterLabel(c) }}</span>
             <span class="ml-2 shrink-0 text-xs text-ink-muted">{{ c.image_count }}</span>
           </button>
+          <!-- 触底哨兵：进入视口前 300px 时追加下一页簇 -->
+          <div ref="sentinelRef" class="h-px w-full" aria-hidden="true" />
+          <p
+            v-if="renderCount < clusters.length"
+            class="px-2 py-1 text-xs text-ink-muted"
+            aria-live="polite"
+          >
+            滚动加载更多（剩余 {{ clusters.length - renderCount }} 个簇）
+          </p>
         </aside>
 
         <!-- 右：照片按年/月分组，组内与图库同款 justified 网格 -->

@@ -24,6 +24,16 @@ log = logging.getLogger("myphoto.imaging")
 # （2026-11 Lumix 打标慢根因，实测放宽后暖端到端 ~2.4x）。
 _DCT_DRAFT_FORMATS = frozenset({"JPEG", "MPO"})
 
+# LibRaw sizes.flip → PIL 转置。rawpy 的 postprocess 不自动应用相机方向
+# （已知行为，输出恒为传感器方向），demosaic 兜底路径需手动转正，才能与
+# 内嵌 JPEG 路径的 exif_transpose 输出、scanner 入库宽高保持同一不变量。
+# 5=逆时针90°（≈EXIF 8）、6=顺时针90°（≈EXIF 6）、3=180°；0/1 不旋转。
+_FLIP_TRANSPOSE = {
+    3: PILImage.Transpose.ROTATE_180,
+    5: PILImage.Transpose.ROTATE_90,
+    6: PILImage.Transpose.ROTATE_270,
+}
+
 # 全项目唯一的 HEIF opener 注册点（导入本模块即生效）
 try:
     import pillow_heif  # type: ignore[import-not-found]
@@ -97,6 +107,7 @@ def _load_raw(source: str) -> PILImage.Image:
                     return im
             # 无内嵌预览（或非 JPEG）：全量解 RAW
             rgb = raw.postprocess(use_camera_wb=True, no_auto_bright=False, output_bps=8)
+            flip = int(getattr(raw.sizes, "flip", 0) or 0)
     except ImageDecodeError:
         raise
     except Exception as exc:
@@ -104,4 +115,8 @@ def _load_raw(source: str) -> PILImage.Image:
     # postprocess(output_bps=8) 输出必为 HxWx3 uint8 RGB，fromarray 即 RGB 模式，
     # 无需再 convert（同模式 convert 等价于全像素 copy）；保留守卫防御异常输出。
     image = PILImage.fromarray(rgb)
+    # postprocess 像素未旋转：按相机 flip 转正，保证与内嵌 JPEG 路径同方向
+    transpose = _FLIP_TRANSPOSE.get(flip)
+    if transpose is not None:
+        image = image.transpose(transpose)
     return image if image.mode == "RGB" else image.convert("RGB")

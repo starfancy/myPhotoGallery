@@ -54,13 +54,16 @@ async def list_clusters(
     _no_store(response)
     sm = request.app.state.sessionmaker
     async with sm() as s:
-        # 每簇照片数 = 该簇人脸去重 image_id 数
+        # 每簇照片数 = 该簇合格人脸去重 image_id 数
+        # （质量门剔除行 cluster_id 恒 NULL，inner join 本就不会命中，
+        # 显式过滤是双保险，也防止未来出现带簇的 rejected 行）
         rows = (await s.execute(
             select(
                 FaceCluster,
                 func.count(func.distinct(FaceEmbedding.image_id)),
             )
             .join(FaceEmbedding, FaceEmbedding.cluster_id == FaceCluster.cluster_id)
+            .where(FaceEmbedding.quality_status == "ok")
             .group_by(FaceCluster.cluster_id)
             .order_by(func.count(func.distinct(FaceEmbedding.image_id)).desc())
         )).all()
@@ -86,14 +89,17 @@ async def cluster_face(
     sm = request.app.state.sessionmaker
     async with sm() as s:
         cluster = await _get_cluster_or_404(s, cluster_id)
-        # 优先用 sample_face_id；没有则取该簇第一张人脸
+        # 优先用 sample_face_id；没有（或指向被质量门剔除的脸）则取第一张合格脸
         face = None
         if cluster.sample_face_id:
-            face = await s.get(FaceEmbedding, cluster.sample_face_id)
+            candidate = await s.get(FaceEmbedding, cluster.sample_face_id)
+            if candidate is not None and candidate.quality_status == "ok":
+                face = candidate
         if face is None:
             face = (await s.execute(
                 select(FaceEmbedding)
                 .where(FaceEmbedding.cluster_id == cluster_id)
+                .where(FaceEmbedding.quality_status == "ok")
                 .limit(1)
             )).scalar_one_or_none()
         if face is None:
@@ -164,6 +170,7 @@ async def cluster_images(
         image_ids = (await s.execute(
             select(FaceEmbedding.image_id)
             .where(FaceEmbedding.cluster_id == cluster_id)
+            .where(FaceEmbedding.quality_status == "ok")
             .distinct()
         )).scalars().all()
         if not image_ids:
