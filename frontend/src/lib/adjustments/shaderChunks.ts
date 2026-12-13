@@ -9,9 +9,11 @@
  * u_params[14] = clarity。
  * 采样器单元约定：unit0 = u_image，unit1 = u_lut（3D LUT），unit2 = u_curve（1D 曲线 LUT），
  * unit3 = u_clarity（预计算模糊亮度图）。
- * main 阶段链：whiteBalance → exposure → toneZones → contrast →
- * vibranceSaturation → dehaze → curve → clarity → 3D LUT mix → vignette → grain → dither → clamp。
- * 后续 phase（清晰度/裁剪等）在本文件追加 stage 并在 main 内接线，不改变已有下标。
+ * 几何 uniform（u_uv_m/u_uv_o）承载裁剪旋转仿射，默认几何为恒等，不占 u_params 槽位。
+ * main 阶段链：sourceUv → 采样原图 → whiteBalance → exposure → toneZones → contrast →
+ * vibranceSaturation → dehaze → curve → clarity（采 srcUv）→ 3D LUT mix →
+ * vignette → grain → dither → clamp。
+ * 后续 phase 在本文件追加 stage 并在 main 内接线，不改变已有下标。
  */
 
 export const ADJUST_VERTEX_SHADER = `#version 300 es
@@ -35,6 +37,9 @@ uniform sampler2D u_curve;
 uniform sampler2D u_clarity;
 uniform float u_mix;
 uniform float u_clarity_enabled;
+// Phase 5：裁剪/旋转 UV 仿射 srcUv = u_uv_m * v_uv + u_uv_o（默认几何为恒等）
+uniform vec4 u_uv_m;
+uniform vec2 u_uv_o;
 uniform float u_params[15];
 layout(location = 0) out vec4 fragColor;
 
@@ -71,6 +76,15 @@ const float VIGNETTE_MID_SPAN = 0.25;
 const float GRAIN_MAX = 0.08;
 const float GRAIN_LUMA_SHADOW = 0.5;
 const float CLARITY_GAIN = 0.5;
+
+// 阶段 1：裁剪/旋转 UV 变换（在采样原图之前）。
+// 系数由 geometry.ts uvTransform 生成；CLAMP_TO_EDGE 使裁剪边缘的微小越界安全。
+vec2 sourceUv(vec2 uv) {
+  return vec2(
+    u_uv_m.x * uv.x + u_uv_m.y * uv.y + u_uv_o.x,
+    u_uv_m.z * uv.x + u_uv_m.w * uv.y + u_uv_o.y
+  );
+}
 
 float lumaOf(vec3 c) {
   return dot(c, LUMA_COEFF);
@@ -151,11 +165,12 @@ vec3 curveStage(vec3 c) {
 }
 
 // 阶段 10：清晰度 = 局部对比增量（当前亮度 - 预计算模糊亮度），
-// 模糊图为换图时 FBO 预计算的 512 长边亮度图（unit3，LINEAR 放大）；
+// 模糊图为换图时 FBO 预计算的 512 长边亮度图（unit3，LINEAR 放大），
+// 该纹理在源 UV 空间生成，裁剪/旋转后必须随 srcUv 采样而非输出 v_uv；
 // u_clarity_enabled 是 FBO 降级闸门，置 0 时 delta 恒为 0，整个阶段恒等
-vec3 clarityStage(vec2 uv, vec3 c) {
+vec3 clarityStage(vec2 srcUv, vec3 c) {
   float k = (u_params[P_CLARITY] / 100.0) * CLARITY_GAIN * u_clarity_enabled;
-  float blurred = texture(u_clarity, uv).r;
+  float blurred = texture(u_clarity, srcUv).r;
   float delta = k * (lumaOf(c) - blurred);
   return c + vec3(delta);
 }
@@ -189,7 +204,8 @@ vec3 dither(vec3 c) {
 }
 
 void main() {
-  vec4 src = texture(u_image, v_uv);
+  vec2 srcUv = sourceUv(v_uv);
+  vec4 src = texture(u_image, srcUv);
   vec3 c = src.rgb;
   c = whiteBalance(c);
   c = exposureStage(c);
@@ -198,7 +214,7 @@ void main() {
   c = vibranceSaturation(c);
   c = dehazeStage(c);
   c = curveStage(c);
-  c = clarityStage(v_uv, c);
+  c = clarityStage(srcUv, c);
 
   // 3D LUT 阶段与 LutRenderer 完全一致：钳制后采样，按 u_mix 混合
   vec3 graded = texture(u_lut, clamp(c, 0.0, 1.0)).rgb;

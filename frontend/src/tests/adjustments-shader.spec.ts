@@ -27,7 +27,7 @@ describe("adjustment shader chunks", () => {
       "whiteBalance", "exposureStage", "toneZones",
       "contrastStage", "vibranceSaturation",
       "dehazeStage", "curveStage", "clarityStage", "vignetteStage", "grainStage",
-      "dither",
+      "sourceUv", "dither",
     ]) {
       expect(frag).toContain(stage)
     }
@@ -52,7 +52,7 @@ describe("adjustment shader chunks", () => {
   it("wires the new stages in spec order around the 3D LUT mix", () => {
     const dehaze = frag.indexOf("dehazeStage(c)")
     const curve = frag.indexOf("curveStage(c)")
-    const clarity = frag.indexOf("clarityStage(v_uv, c)")
+    const clarity = frag.indexOf("clarityStage(srcUv, c)")
     const lutMix = frag.indexOf("mix(c, graded, u_mix)")
     const vignette = frag.indexOf("vignetteStage(v_uv, c)")
     const grain = frag.indexOf("grainStage(gl_FragCoord.xy, c)")
@@ -63,13 +63,38 @@ describe("adjustment shader chunks", () => {
     expect(vignette).toBeLessThan(grain)
   })
 
+  it("declares the crop/rotation UV affine uniforms and samples the source at transformed uv", () => {
+    expect(frag).toContain("uniform vec4 u_uv_m;")
+    expect(frag).toContain("uniform vec2 u_uv_o;")
+    expect(frag).toMatch(/vec2 sourceUv\(vec2 uv\)/)
+    // 仿射公式：su = m.x*u + m.y*v + o.x；sv = m.z*u + m.w*v + o.y
+    expect(frag).toContain("u_uv_m.x * uv.x + u_uv_m.y * uv.y + u_uv_o.x")
+    expect(frag).toContain("u_uv_m.z * uv.x + u_uv_m.w * uv.y + u_uv_o.y")
+    // main 内先变换再采样，禁止再直接采 v_uv
+    expect(frag).toContain("vec2 srcUv = sourceUv(v_uv);")
+    expect(frag).toContain("texture(u_image, srcUv)")
+    expect(frag).not.toContain("texture(u_image, v_uv)")
+  })
+
+  it("clarity samples its source-space blur map at srcUv while vignette stays in output uv", () => {
+    // 模糊亮度图由 luma pass 在源 UV 空间生成，裁剪/旋转后必须随 srcUv 采样
+    expect(frag).toContain("clarityStage(srcUv, c)")
+    expect(frag).not.toContain("clarityStage(v_uv, c)")
+    // 晕影圆心锚定裁剪后画面中心（输出空间），保持 v_uv
+    expect(frag).toContain("vignetteStage(v_uv, c)")
+    const sample = frag.indexOf("texture(u_image, srcUv)")
+    const wb = frag.indexOf("whiteBalance(c)")
+    expect(sample).toBeGreaterThan(-1)
+    expect(sample).toBeLessThan(wb)
+  })
+
   it("wires clarity between curve and 3D LUT, gated by u_clarity_enabled", () => {
     expect(frag).toContain("uniform sampler2D u_clarity;")
     expect(frag).toContain("uniform float u_clarity_enabled;")
     expect(frag).toContain("const int P_CLARITY = 14;")
     expect(frag).toMatch(/const float CLARITY_GAIN = 0\.5;/)
     const curve = frag.indexOf("curveStage(c)")
-    const clarity = frag.indexOf("clarityStage(v_uv, c)")
+    const clarity = frag.indexOf("clarityStage(srcUv, c)")
     const lutMix = frag.indexOf("mix(c, graded, u_mix)")
     expect(curve).toBeGreaterThan(-1)
     expect(curve).toBeLessThan(clarity)
