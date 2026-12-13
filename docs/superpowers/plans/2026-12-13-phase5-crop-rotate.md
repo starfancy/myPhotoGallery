@@ -906,7 +906,7 @@ git commit -m "feat(adjust): 几何状态并入 useAdjustments（dirty 联动与
 
 ## Task 5: CropOverlay.vue 裁剪覆盖层组件（九宫格、8 手柄、拖框、旋转、复位）
 
-> **真机冒烟两处修正（2026-12-13）**：① 九宫格线/手柄是 `.crop-box` 的绝对定位子元素，CSS 百分比相对 crop-box 解析，初稿错用 displayRect 的 overlay 绝对坐标，裁剪态产生双重偏移并溢出框体；最终三个样式函数只给框内局部坐标（vline `left:i/3`、hline `top:i/3`、手柄 `(hx+1)/2`），框移动靠 DOM 嵌套自然跟随。② 遮罩从 overlay 整体背景改为 `.crop-box` 的 `box-shadow: 0 0 0 9999px rgba(0,0,0,.35)`，实现框内透明、框外暗化且随框移动。另修复拖拽漂移：pointerdown 时 `captureFrame()` 冻结几何帧，手势内 toSource 与手柄基准全读冻结帧（props 回流不再反馈漂移）。
+> **真机冒烟三处修正（2026-12-13）**：① 九宫格线/手柄是 `.crop-box` 的绝对定位子元素，CSS 百分比相对 crop-box 解析，初稿错用 displayRect 的 overlay 绝对坐标，裁剪态产生双重偏移并溢出框体；最终三个样式函数只给框内局部坐标（vline `left:i/3`、hline `top:i/3`、手柄 `(hx+1)/2`），框移动靠 DOM 嵌套自然跟随。② 遮罩从 overlay 整体背景改为 `.crop-box` 的 `box-shadow: 0 0 0 9999px rgba(0,0,0,.35)`，实现框内透明、框外暗化且随框移动。③ 拖拽漂移：pointerdown 时 `captureFrame()` 冻结几何帧，手势内 toSource 与手柄基准全读冻结帧（props 回流不再反馈漂移）。④ **坐标空间错配（第三轮真机 bug，左/上手柄二次抓取区域内缩）**：`displayToSource` 的入参契约是裁剪框局部坐标（框左上=0、右下=1，shader 输出 UV 同空间），而 toSource 直接喂了 overlay 全局归一化坐标，非满幅裁剪下框边缘抓取点被映到框内部（rotation 0 时源点=c.x+c.w·gx 而非 gx），每次重新抓取边缘向内跳且逐次累积。修法：toSource 先按 displayRect(frame) 做全局→局部换算 `(gx-r.x)/r.w`（允许越界，框外靠 displayToSource 仿射外推，不 clamp），再喂 displayToSource；rotation 0 因此严格 1:1。回归测试两条：w/n 手柄两次连续手势，断言第二次边缘精确落在光标位置（旧实现会跳到 .17 而非 .15）。教训：jsdom 测试的期望值曾照着错误实现反推，函数两侧自洽导致漏检，真机交互类断言必须从「光标位置→期望几何」正向构造。
 
 **Files:**
 - Create: `frontend/src/components/editor/CropOverlay.vue`
@@ -1749,7 +1749,7 @@ git commit -m "feat(adjust): 编辑器接线裁剪旋转（覆盖层/几何卡�
 - [x] **Step 1: 全量单测 + 类型检查**
 
 Run: `cd frontend && npx vitest run`
-Expected: 全绿。**实测（2026-12-13）：89 个测试文件 / 748 个测试全绿** = 701 基线 + 47 新增（含真机冒烟两轮修复的 6 条回归：漂移闭环 2、包含块局部坐标 1、预览/导出双态 3）。
+Expected: 全绿。**实测（2026-12-13）：89 个测试文件 / 750 个测试全绿** = 701 基线 + 49 新增（含真机冒烟三轮修复的 8 条回归：漂移闭环 2、包含块局部坐标 1、预览/导出双态 3、手柄二次抓取坐标空间 2）。
 Run: `cd frontend && npx vue-tsc --noEmit`
 Expected: 无错误。
 

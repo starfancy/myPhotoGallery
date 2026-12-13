@@ -127,9 +127,17 @@ function captureFrame(): GeometryState {
 function toSource(e: PointerEvent, frame: GeometryState): [number, number] {
   const el = rootEl.value ?? (e.currentTarget as HTMLElement)
   const rect = el.getBoundingClientRect()
-  const dx = clamp01((e.clientX - rect.left) / rect.width)
-  const dy = clamp01((e.clientY - rect.top) / rect.height)
-  return displayToSource(frame, dx, dy)
+  // 覆盖层全局归一化坐标（0..1，左上原点）
+  const gx = clamp01((e.clientX - rect.left) / rect.width)
+  const gy = clamp01((e.clientY - rect.top) / rect.height)
+  // displayToSource 的入参是裁剪框局部坐标（框左上=0、右下=1）：
+  // 必须先按 displayRect 做全局→局部换算，否则非满幅裁剪下框边缘的抓取点
+  // 会被映到框内部，二次拖动手柄时边缘向内跳（真机 bug）。
+  // 局部坐标允许越界（框外点靠 displayToSource 的仿射外推），不能在这里 clamp。
+  const r = displayRect(frame)
+  const lx = (gx - r.x) / r.w
+  const ly = (gy - r.y) / r.h
+  return displayToSource(frame, lx, ly)
 }
 
 /** 规整矩形：允许翻转、钳边界、最小边守卫；不合法返回 null（调用方丢弃该帧）。 */

@@ -137,22 +137,20 @@ describe("CropOverlay", () => {
     await se.element.dispatchEvent(pointer("pointerdown", 80, 80))
     await w.get('[data-test="crop-overlay"]').element
       .dispatchEvent(pointer("pointermove", 95, 95))
-    // 不做 syncGeometry：props 保持原始 .6 裁剪，下面的钳位断言才能以原矩形为基准
-    // 显示 (.95,.95) 经 displayToSource 映进裁剪区：源点 = .2+.6*.95 = .77，
-    // se 拖到 (.77,.77) → 新矩形 (.2,.2,.57,.57)
+    // rotation 0 下全局显示坐标 1:1 映射源坐标：se 从 (.8,.8) 拖到 (.95,.95)
     const updated = w.emitted("update:geometry")!.at(-1)![0] as GeometryState
     expect(updated.crop!.x).toBeCloseTo(0.2, 6)
     expect(updated.crop!.y).toBeCloseTo(0.2, 6)
-    expect(updated.crop!.w).toBeCloseTo(0.57, 6)
-    expect(updated.crop!.h).toBeCloseTo(0.57, 6)
+    expect(updated.crop!.w).toBeCloseTo(0.75, 6)
+    expect(updated.crop!.h).toBeCloseTo(0.75, 6)
 
-    // 继续拖出显示边界：显示点钳到 (1,1) → 源 (.8,.8)，不出界、不出负宽
+    // 继续拖出显示边界：全局点钳到 (1,1) → 源 (1,1)，不出界、不出负宽
     await w.get('[data-test="crop-overlay"]').element
       .dispatchEvent(pointer("pointermove", 140, 140))
     const clamped = w.emitted("update:geometry")!.at(-1)![0] as GeometryState
     expect(clamped.crop!.x + clamped.crop!.w).toBeLessThanOrEqual(1)
     expect(clamped.crop!.y + clamped.crop!.h).toBeLessThanOrEqual(1)
-    expect(clamped.crop!.w).toBeCloseTo(0.6, 6)
+    expect(clamped.crop!.w).toBeCloseTo(0.8, 6)
   })
 
   it("box body drag translates the crop and clamps at the bounds", async () => {
@@ -167,10 +165,9 @@ describe("CropOverlay", () => {
     await w.get('[data-test="crop-overlay"]').element
       .dispatchEvent(pointer("pointermove", 80, 80))
     const moved = w.emitted("update:geometry")!.at(-1)![0] as GeometryState
-    // 起手显示 (.5,.5)→源 (.5,.5)；移动到显示 (.8,.8)→源 (.68,.68)，源空间位移 .18；
-    // .2+.18=.38 未撞 1-.6=.4 的边，宽高保持 .6
-    expect(moved.crop!.x).toBeCloseTo(0.38, 6)
-    expect(moved.crop!.y).toBeCloseTo(0.38, 6)
+    // 全局位移 .3 即源空间位移 .3（1:1）；.2+.3=.5 撞到 1-.6=.4 的边，钳到 .4，宽高保持 .6
+    expect(moved.crop!.x).toBeCloseTo(0.4, 6)
+    expect(moved.crop!.y).toBeCloseTo(0.4, 6)
     expect(moved.crop!.w).toBeCloseTo(0.6, 6)
     expect(moved.crop!.h).toBeCloseTo(0.6, 6)
   })
@@ -182,14 +179,18 @@ describe("CropOverlay", () => {
     }
     const w = mountOverlay(g)
     stubRect(w)
-    // 视觉 se 手柄拖到显示右下角：源坐标经 90° 反演，crop 仍为合法源空间矩形
+    // 90° 反演：源 (sx,sy) = (gy, 1-gx)。se 从全局 (.8,.8) 拖到 (.9,.9)
+    // → 源点 (.9,.1)，x1 改 .9、y1 改 .1，得 (.2,.1,.7,.1)
     const se = w.get('[data-handle="se"]')
     await se.element.dispatchEvent(pointer("pointerdown", 80, 80))
     await w.get('[data-test="crop-overlay"]').element
       .dispatchEvent(pointer("pointermove", 90, 90))
     const out = w.emitted("update:geometry")!.at(-1)![0] as GeometryState
     expect(out.rotation).toBe(90)
-    expect(out.crop).not.toBeNull()
+    expect(out.crop!.x).toBeCloseTo(0.2, 10)
+    expect(out.crop!.y).toBeCloseTo(0.1, 10)
+    expect(out.crop!.w).toBeCloseTo(0.7, 10)
+    expect(out.crop!.h).toBeCloseTo(0.1, 10)
     for (const v of [out.crop!.x, out.crop!.y, out.crop!.w, out.crop!.h]) {
       expect(v).toBeGreaterThanOrEqual(0)
       expect(v).toBeLessThanOrEqual(1)
@@ -228,8 +229,8 @@ describe("CropOverlay", () => {
     await root.dispatchEvent(pointer("pointermove", 80, 80))
     const second = (w.emitted("update:geometry")!.at(-1)![0] as GeometryState).crop!
     expect(second).toEqual(first)
-    // 跟手性：显示位移 .3 在源空间（rotation 0）也是 .3，框从 .2 移到 .38（未撞 .4 的边）
-    expect(second.x).toBeCloseTo(0.38, 6)
+    // 跟手性：全局位移 .3 即源空间位移 .3，.2+.3=.5 撞 1-.6=.4 的边，钳到 .4
+    expect(second.x).toBeCloseTo(0.4, 6)
   })
 
   it("闭环回归：手柄缩放时 props 回流不产生漂移，静止指针的重复 move 结果恒定", async () => {
@@ -243,9 +244,57 @@ describe("CropOverlay", () => {
     await w.get('[data-handle="se"]').element.dispatchEvent(pointer("pointerdown", 80, 80))
     await root.dispatchEvent(pointer("pointermove", 95, 95))
     const first = (w.emitted("update:geometry")!.at(-1)![0] as GeometryState).crop!
+    expect(first).toEqual({ x: 0.2, y: 0.2, w: 0.75, h: 0.75 })
     await syncProps(w)
     await root.dispatchEvent(pointer("pointermove", 95, 95))
     const second = (w.emitted("update:geometry")!.at(-1)![0] as GeometryState).crop!
     expect(second).toEqual(first)
+  })
+
+  it("左手柄二次抓取不内缩：在手柄渲染位置起手，边缘精确跟随光标（真机回归）", async () => {
+    const w = mountOverlay({
+      rotation: 0,
+      crop: { x: 0.2, y: 0.2, w: 0.6, h: 0.6 },
+    })
+    stubRect(w)
+    const root = w.get('[data-test="crop-overlay"]').element
+    const lastCrop = () => (w.emitted("update:geometry")!.at(-1)![0] as GeometryState).crop!
+
+    // 第一次：左手柄渲染在全局 x=.2（clientX 20），拖到 .1 → 左边到 .1、宽变 .7
+    await w.get('[data-handle="w"]').element.dispatchEvent(pointer("pointerdown", 20, 50))
+    await root.dispatchEvent(pointer("pointermove", 10, 50))
+    expect(lastCrop().x).toBeCloseTo(0.1, 10)
+    expect(lastCrop().w).toBeCloseTo(0.7, 10)
+    await syncProps(w)
+
+    // 第二次：新手柄在全局 .1（clientX 10），拖到 .15。错误实现会把全局 .1 当成框内
+    // 局部坐标反演成 .1+.7*.1=.17，导致边缘向内跳、区域无故变窄
+    await w.get('[data-handle="w"]').element.dispatchEvent(pointer("pointerdown", 10, 50))
+    await root.dispatchEvent(pointer("pointermove", 15, 50))
+    expect(lastCrop().x).toBeCloseTo(0.15, 10)
+    expect(lastCrop().w).toBeCloseTo(0.65, 10)
+  })
+
+  it("顶部手柄二次抓取不下缩：在手柄渲染位置起手，边缘精确跟随光标（真机回归）", async () => {
+    const w = mountOverlay({
+      rotation: 0,
+      crop: { x: 0.2, y: 0.2, w: 0.6, h: 0.6 },
+    })
+    stubRect(w)
+    const root = w.get('[data-test="crop-overlay"]').element
+    const lastCrop = () => (w.emitted("update:geometry")!.at(-1)![0] as GeometryState).crop!
+
+    // 第一次：顶部手柄渲染在全局 y=.2（clientY 20），拖到 .1 → 顶边到 .1、高变 .7
+    await w.get('[data-handle="n"]').element.dispatchEvent(pointer("pointerdown", 50, 20))
+    await root.dispatchEvent(pointer("pointermove", 50, 10))
+    expect(lastCrop().y).toBeCloseTo(0.1, 10)
+    expect(lastCrop().h).toBeCloseTo(0.7, 10)
+    await syncProps(w)
+
+    // 第二次：新手柄在全局 .1（clientY 10），拖到 .15，顶边应精确到 .15 而非向内跳
+    await w.get('[data-handle="n"]').element.dispatchEvent(pointer("pointerdown", 50, 10))
+    await root.dispatchEvent(pointer("pointermove", 50, 15))
+    expect(lastCrop().y).toBeCloseTo(0.15, 10)
+    expect(lastCrop().h).toBeCloseTo(0.65, 10)
   })
 })
