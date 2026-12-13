@@ -2,6 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { LutRenderer } from "../lib/lutRenderer"
 import { AdjustRenderer } from "../lib/adjustments/adjustRenderer"
 import { DEFAULT_PARAMS, toUniformArray } from "../lib/adjustments/types"
+import {
+  DEFAULT_GEOMETRY,
+  outputPixelSize,
+  uvTransform,
+  type GeometryState,
+} from "../lib/adjustments/geometry"
 
 // 在 lut-renderer.spec 的 fake 基础上补 uniform1fv / getUniformLocation 序列
 function makeFakeGl() {
@@ -58,6 +64,7 @@ function makeFakeGl() {
     clear: vi.fn(),
     drawArrays: vi.fn(),
     uniform2f: vi.fn(),
+    uniform4f: vi.fn(),
     createFramebuffer: vi.fn(() => ({})),
     bindFramebuffer: vi.fn(),
     framebufferTexture2D: vi.fn(),
@@ -134,13 +141,16 @@ describe("AdjustRenderer", () => {
     expect(mixCalls).toContain(0.7)
   })
 
-  it("inherits exportJpeg/setViewport/setImage/loadLut without overriding them", () => {
+  it("keeps exportJpeg/setViewport/loadLut inherited; setImage is overridden only for geometry replay", () => {
     const { r } = makeRenderer()
-    // dispose 已被本类有意覆写（释放 unit2 曲线纹理），不再与父类同引用
+    // dispose 已被本类有意覆写（释放 unit2 曲线纹理），不再与父类同引用；
+    // Phase 5 起 setImage 同样有意覆写（父类上传后重放裁剪 canvas 尺寸），
+    // 其余生命周期方法仍与父类同引用
     expect(r.exportJpeg).toBe(LutRenderer.prototype.exportJpeg)
     expect(r.setViewport).toBe(LutRenderer.prototype.setViewport)
-    expect(r.setImage).toBe(LutRenderer.prototype.setImage)
     expect(r.loadLut).toBe(LutRenderer.prototype.loadLut)
+    expect(r.setImage).not.toBe(LutRenderer.prototype.setImage)
+    expect(r.setGeometry).toBeTypeOf("function")
   })
 
   it("uploads an identity curve texture to unit 2 on construction", () => {
@@ -175,6 +185,86 @@ describe("AdjustRenderer", () => {
     expect(gl.deleteTexture.mock.invocationCallOrder[0]).toBeLessThan(
       gl.deleteProgram.mock.invocationCallOrder[0],
     )
+  })
+
+  // ---- Phase 5：裁剪旋转 ----
+
+  it("queries the geometry uniform locations and uploads identity on every render", () => {
+    const { r, gl } = makeRenderer()
+    const names = gl.getUniformLocation.mock.calls.map((c) => c[1])
+    expect(names).toContain("u_uv_m")
+    expect(names).toContain("u_uv_o")
+    r.setImage({ width: 8, height: 8 } as HTMLImageElement)
+    r.render(0)
+    const mIdx = gl.getUniformLocation.mock.calls.findIndex((c) => c[1] === "u_uv_m")
+    const oIdx = gl.getUniformLocation.mock.calls.findIndex((c) => c[1] === "u_uv_o")
+    const mLoc = gl.getUniformLocation.mock.results[mIdx].value
+    const oLoc = gl.getUniformLocation.mock.results[oIdx].value
+    expect(gl.uniform4f).toHaveBeenCalledWith(mLoc, 1, 0, 0, 1)
+    expect(gl.uniform2f).toHaveBeenCalledWith(oLoc, 0, 0)
+  })
+
+  it("setGeometry uploads the affine coefficients from geometry.ts on the next render", () => {
+    const { r, gl } = makeRenderer()
+    r.setImage({ width: 1000, height: 500 } as HTMLImageElement)
+    const g: GeometryState = { rotation: 0, crop: { x: 0.2, y: 0.1, w: 0.5, h: 0.4 } }
+    r.setGeometry(g)
+    r.render(0)
+    const t = uvTransform(g)
+    const mIdx = gl.getUniformLocation.mock.calls.findIndex((c) => c[1] === "u_uv_m")
+    const oIdx = gl.getUniformLocation.mock.calls.findIndex((c) => c[1] === "u_uv_o")
+    const mLoc = gl.getUniformLocation.mock.results[mIdx].value
+    const oLoc = gl.getUniformLocation.mock.results[oIdx].value
+    expect(gl.uniform4f).toHaveBeenLastCalledWith(mLoc, ...t.m)
+    expect(gl.uniform2f).toHaveBeenLastCalledWith(oLoc, ...t.o)
+  })
+
+  it("resizes the canvas backing and viewport to cropped pixels and swaps axes on 90/270", () => {
+    const { r, gl } = makeRenderer()
+    r.setImage({ naturalWidth: 1000, naturalHeight: 500 } as HTMLImageElement)
+    expect(canvas.width).toBe(1000)
+    expect(canvas.height).toBe(500)
+
+    const g: GeometryState = { rotation: 0, crop: { x: 0.2, y: 0.1, w: 0.5, h: 0.4 } }
+    r.setGeometry(g)
+    const expected = outputPixelSize(g, 1000, 500) // 500×200
+    expect(canvas.width).toBe(expected.width)
+    expect(canvas.height).toBe(expected.height)
+    expect(gl.viewport.mock.calls.at(-1)).toEqual([0, 0, 500, 200])
+
+    r.setGeometry({ ...g, rotation: 90 })
+    expect(canvas.width).toBe(200)
+    expect(canvas.height).toBe(500)
+    expect(gl.viewport.mock.calls.at(-1)).toEqual([0, 0, 200, 500])
+
+    // 回默认：canvas 恢复源尺寸
+    r.setGeometry({ ...DEFAULT_GEOMETRY })
+    expect(canvas.width).toBe(1000)
+    expect(canvas.height).toBe(500)
+    expect(gl.viewport.mock.calls.at(-1)).toEqual([0, 0, 1000, 500])
+  })
+
+  it("setImage replays the active geometry so tier switches and export restore keep crop dimensions", () => {
+    const { r, gl } = makeRenderer()
+    r.setImage({ naturalWidth: 1000, naturalHeight: 500 } as HTMLImageElement)
+    const g: GeometryState = { rotation: 270, crop: { x: 0.2, y: 0.1, w: 0.5, h: 0.4 } }
+    r.setGeometry(g) // 200×500
+    // 模拟切档/导出恢复：重新 setImage 同源图，父类先把 canvas 重置为源尺寸，子类必须重放几何
+    r.setImage({ naturalWidth: 1000, naturalHeight: 500 } as HTMLImageElement)
+    expect(canvas.width).toBe(200)
+    expect(canvas.height).toBe(500)
+    expect(gl.viewport.mock.calls.at(-1)).toEqual([0, 0, 200, 500])
+  })
+
+  it("keeps source-sized canvas and identity uniforms when setGeometry is never called", () => {
+    const { r, gl } = makeRenderer()
+    r.setImage({ width: 1000, height: 500 } as HTMLImageElement)
+    r.render(0)
+    expect(canvas.width).toBe(1000)
+    expect(canvas.height).toBe(500)
+    const mIdx = gl.getUniformLocation.mock.calls.findIndex((c) => c[1] === "u_uv_m")
+    const mLoc = gl.getUniformLocation.mock.results[mIdx].value
+    expect(gl.uniform4f).toHaveBeenLastCalledWith(mLoc, 1, 0, 0, 1)
   })
 
   // ---- Phase 4：清晰度 FBO 预计算 ----

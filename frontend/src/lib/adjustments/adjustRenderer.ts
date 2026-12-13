@@ -4,9 +4,10 @@
  *
  * 纹理单元：0=原图、1=3D LUT（父类管理）、2=1D 曲线（本类管理）、
  * 3=清晰度模糊亮度图（本类 FBO 预计算，长边 512）。
- * 零参数 + 恒等曲线 + 闸门关闭时新增阶段全部透传；setImage/loadLut/exportJpeg/
- * setViewport/readFrameRGBA 签名保持兼容；setImage 不覆写，清晰度预计算走
+ * 零参数 + 恒等曲线 + 闸门关闭时新增阶段全部透传；loadLut/exportJpeg/
+ * setViewport/readFrameRGBA 签名保持兼容；清晰度预计算走
  * 独立的 precomputeClarity，由视图仅在真正换图时调用（切档/导出复用同一 512 图）。
+ * 几何（Phase 5）：setGeometry 驱动 u_uv_m/u_uv_o 与 canvas 输出尺寸，setImage 自动重放。
  */
 import { LutRenderer } from "../lutRenderer"
 import {
@@ -15,6 +16,13 @@ import {
   toUniformArray,
 } from "./types"
 import { CURVE_LUT_SIZE, identityCurveLut } from "./curve"
+import {
+  DEFAULT_GEOMETRY,
+  isDefaultGeometry,
+  outputPixelSize,
+  uvTransform,
+  type GeometryState,
+} from "./geometry"
 import {
   ADJUST_VERTEX_SHADER,
   AUX_VERTEX_SHADER,
@@ -43,6 +51,16 @@ export class AdjustRenderer extends LutRenderer {
   // 最近一次 render 的 mix；readFrameRGBA 用它在同一同步任务内重渲一帧再读像素
   private lastMix = 0
 
+  // ---- Phase 5：裁剪/旋转几何（独立于 u_params，走 u_uv_m/u_uv_o 两个 uniform）----
+  private uUvM: WebGLUniformLocation | null
+  private uUvO: WebGLUniformLocation | null
+  private geometry: GeometryState = {
+    rotation: DEFAULT_GEOMETRY.rotation,
+    crop: DEFAULT_GEOMETRY.crop,
+  }
+  private sourceWidth = 0
+  private sourceHeight = 0
+
   // ---- 清晰度 FBO 管线资源（首次 precomputeClarity 惰性创建，失败即释放并永久降级）----
   private clarityState: ClarityState = "idle"
   private clarityTex: WebGLTexture | null = null
@@ -66,6 +84,8 @@ export class AdjustRenderer extends LutRenderer {
     // unit3 采样器号固定；降级闸门默认关闭，FBO 预计算成功后才置 1
     this.gl.uniform1i(this.uClarity, 3)
     this.gl.uniform1f(this.uClarityEnabled, 0)
+    this.uUvM = this.gl.getUniformLocation(this.prog, "u_uv_m")
+    this.uUvO = this.gl.getUniformLocation(this.prog, "u_uv_o")
   }
 
   protected override vertexSource(): string {
@@ -74,6 +94,52 @@ export class AdjustRenderer extends LutRenderer {
 
   protected override fragmentSource(): string {
     return buildAdjustFragmentShader()
+  }
+
+  /**
+   * 更新裁剪/旋转几何并立即适配 canvas 输出尺寸。
+   * crop 以旋转前源图归一化坐标表达；深拷贝切断与调用方数组的引用别名。
+   */
+  setGeometry(g: GeometryState): void {
+    this.geometry = {
+      rotation: g.rotation,
+      crop: g.crop ? { ...g.crop } : null,
+    }
+    this.applyCanvasGeometry()
+  }
+
+  /**
+   * 覆写父类 setImage：父类上传纹理并把 canvas 钉到源尺寸后，
+   * 记录源像素尺寸并重放当前几何——切档/全尺寸导出恢复都经此路径，裁剪尺寸不丢失。
+   */
+  override setImage(img: HTMLImageElement): void {
+    super.setImage(img)
+    this.sourceWidth = img.naturalWidth || img.width
+    this.sourceHeight = img.naturalHeight || img.height
+    this.applyCanvasGeometry()
+  }
+
+  /** 按当前几何把 canvas backing 与 viewport 钉到裁剪后像素尺寸；默认几何恢复源尺寸。 */
+  private applyCanvasGeometry(): void {
+    if (this.sourceWidth === 0 || this.sourceHeight === 0) return
+    if (isDefaultGeometry(this.geometry)) {
+      if (this.canvas.width !== this.sourceWidth || this.canvas.height !== this.sourceHeight) {
+        this.canvas.width = this.sourceWidth
+        this.canvas.height = this.sourceHeight
+      }
+      this.gl.viewport(0, 0, this.sourceWidth, this.sourceHeight)
+      return
+    }
+    const { width, height } = outputPixelSize(
+      this.geometry,
+      this.sourceWidth,
+      this.sourceHeight,
+    )
+    if (this.canvas.width !== width || this.canvas.height !== height) {
+      this.canvas.width = width
+      this.canvas.height = height
+    }
+    this.gl.viewport(0, 0, width, height)
   }
 
   /** 更新调色参数；仅记录，在下次 render 时随帧上传（拖滑块不重编译 shader）。 */
@@ -162,6 +228,9 @@ export class AdjustRenderer extends LutRenderer {
     this.lastMix = mix
     const gl = this.gl
     gl.uniform1fv(this.uParams, this.params)
+    const uv = uvTransform(this.geometry)
+    gl.uniform4f(this.uUvM, ...uv.m)
+    gl.uniform2f(this.uUvO, ...uv.o)
     gl.activeTexture(gl.TEXTURE2)
     gl.bindTexture(gl.TEXTURE_2D, this.curveTex)
     gl.uniform1i(this.uCurve, 2)
