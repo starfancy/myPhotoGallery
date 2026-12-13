@@ -11,6 +11,12 @@ function makeFakeGl() {
     TEXTURE0: 33984,
     TEXTURE1: 33985,
     TEXTURE2: 33986,
+    TEXTURE3: 33987,
+    TEXTURE_2D: 3553,
+    RGBA8: 32856,
+    FRAMEBUFFER: 36160,
+    COLOR_ATTACHMENT0: 36064,
+    FRAMEBUFFER_COMPLETE: 36053,
     createShader: vi.fn(() => ({})),
     shaderSource: vi.fn(),
     compileShader: vi.fn(),
@@ -51,6 +57,14 @@ function makeFakeGl() {
     clearColor: vi.fn(),
     clear: vi.fn(),
     drawArrays: vi.fn(),
+    uniform2f: vi.fn(),
+    createFramebuffer: vi.fn(() => ({})),
+    bindFramebuffer: vi.fn(),
+    framebufferTexture2D: vi.fn(),
+    checkFramebufferStatus: vi.fn(function (this: unknown, _target: GLenum) {
+      return 36053 // FRAMEBUFFER_COMPLETE，与上面枚举同值
+    }),
+    deleteFramebuffer: vi.fn(),
   }
 }
 
@@ -161,6 +175,162 @@ describe("AdjustRenderer", () => {
     expect(gl.deleteTexture.mock.invocationCallOrder[0]).toBeLessThan(
       gl.deleteProgram.mock.invocationCallOrder[0],
     )
+  })
+
+  // ---- Phase 4：清晰度 FBO 预计算 ----
+
+  it("constructor does not allocate FBO resources lazily and gates clarity off by default", () => {
+    const { r, gl } = makeRenderer()
+    expect(gl.createFramebuffer).not.toHaveBeenCalled()
+    const idx = gl.getUniformLocation.mock.calls.findIndex((c) => c[1] === "u_clarity_enabled")
+    const enabledLoc = gl.getUniformLocation.mock.results[idx].value
+    expect(gl.uniform1f).toHaveBeenCalledWith(enabledLoc, 0)
+    // unit3 采样器号在构造期绑定
+    const sIdx = gl.getUniformLocation.mock.calls.findIndex((c) => c[1] === "u_clarity")
+    const samplerLoc = gl.getUniformLocation.mock.results[sIdx].value
+    expect(gl.uniform1i).toHaveBeenCalledWith(samplerLoc, 3)
+  })
+
+  it("precomputeClarity runs the fixed three-pass FBO sequence into a 512 long-edge map", () => {
+    const { r, gl } = makeRenderer()
+    r.setImage({ width: 1000, height: 500 } as HTMLImageElement)
+    r.precomputeClarity({ naturalWidth: 1000, naturalHeight: 500 } as HTMLImageElement)
+
+    // 惰性创建：1 FBO + 2 纹理 + 2 program（主 program 之外）
+    expect(gl.createFramebuffer).toHaveBeenCalledTimes(1)
+    expect(gl.framebufferTexture2D).toHaveBeenCalledTimes(3)
+    expect(gl.checkFramebufferStatus).toHaveBeenCalledTimes(3)
+    for (const call of gl.checkFramebufferStatus.mock.calls) {
+      expect(call[0]).toBe(gl.FRAMEBUFFER)
+    }
+    // 三个 aux draw（luma / 水平 / 垂直），主 render 尚未发生
+    expect(gl.drawArrays).toHaveBeenCalledTimes(3)
+
+    // 两张 512×256 的 RGBA8 映射纹理（clarityTex + scratchTex），pixels=null
+    const mapCalls = gl.texImage2D.mock.calls.filter((c) => c[3] === 512 && c[4] === 256)
+    expect(mapCalls).toHaveLength(2)
+    for (const c of mapCalls) {
+      expect(c[2]).toBe(gl.RGBA8)
+      // WebGL2 texImage2D(target, level, iformat, w, h, border, format, type, source)
+      // 共 9 个形参，null 源数据在零基下标 8（brief 写 c[9] 是笔误，无合法 10 参形态能让 null 落在 9）
+      expect(c[8]).toBeNull()
+    }
+
+    // 收尾恢复默认帧缓冲、主 program 与 canvas 尺寸视口
+    expect(gl.bindFramebuffer.mock.calls.at(-1)).toEqual([gl.FRAMEBUFFER, null])
+    const mainProg = gl.createProgram.mock.results[0].value
+    expect(gl.useProgram.mock.calls.at(-1)[0]).toBe(mainProg)
+    expect(gl.viewport.mock.calls.at(-1)).toEqual([0, 0, 1000, 500])
+  })
+
+  it("long edge is 512 for both landscape and portrait sources", () => {
+    const { r: r1, gl: gl1 } = makeRenderer()
+    r1.setImage({ width: 3000, height: 4000 } as HTMLImageElement)
+    r1.precomputeClarity({ naturalWidth: 3000, naturalHeight: 4000 } as HTMLImageElement)
+    const portrait = gl1.texImage2D.mock.calls.filter((c) => c[3] === 384 && c[4] === 512)
+    expect(portrait).toHaveLength(2)
+
+    const { r: r2, gl: gl2 } = makeRenderer()
+    r2.setImage({ width: 100, height: 50 } as HTMLImageElement)
+    r2.precomputeClarity({ naturalWidth: 100, naturalHeight: 50 } as HTMLImageElement)
+    // 小图按比例放大到长边 512：scale=512/100=5.12 → 512×256
+    const upscaled = gl2.texImage2D.mock.calls.filter((c) => c[3] === 512 && c[4] === 256)
+    expect(upscaled).toHaveLength(2)
+  })
+
+  it("binds the clarity texture to unit 3 and opens the gate on render after precompute", () => {
+    const { r, gl } = makeRenderer()
+    r.setImage({ width: 8, height: 8 } as HTMLImageElement)
+    r.precomputeClarity({ naturalWidth: 8, naturalHeight: 8 } as HTMLImageElement)
+    // 纹理身份从 FBO 附件参数取（setImage 会惰性创建 imgTex，createTexture 序号不可靠）：
+    // Pass 1 附件即 clarityTex
+    const clarityTex = gl.framebufferTexture2D.mock.calls[0][3]
+    r.render(0)
+    const unit3 = gl.activeTexture.mock.calls.filter((c) => c[0] === gl.TEXTURE3)
+    expect(unit3.length).toBeGreaterThan(0)
+    expect(gl.bindTexture).toHaveBeenCalledWith(gl.TEXTURE_2D, clarityTex)
+    const idx = gl.getUniformLocation.mock.calls.findIndex((c) => c[1] === "u_clarity_enabled")
+    const enabledLoc = gl.getUniformLocation.mock.results[idx].value
+    expect(gl.uniform1f).toHaveBeenCalledWith(enabledLoc, 1)
+    // 主 render 仍只有一次 draw（aux 3 次之外）
+    expect(gl.drawArrays).toHaveBeenCalledTimes(4)
+  })
+
+  it("degrades to no-op with a single console.warn when the FBO is incomplete", () => {
+    const { r, gl } = makeRenderer()
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    gl.checkFramebufferStatus.mockReturnValue(0) // 任何非 COMPLETE 值
+    r.setImage({ width: 8, height: 8 } as HTMLImageElement)
+    expect(() => r.precomputeClarity({ naturalWidth: 8, naturalHeight: 8 } as HTMLImageElement)).not.toThrow()
+    expect(warn).toHaveBeenCalledTimes(1)
+
+    // 闸门保持 0、unit3 永不绑定
+    const idx = gl.getUniformLocation.mock.calls.findIndex((c) => c[1] === "u_clarity_enabled")
+    const enabledLoc = gl.getUniformLocation.mock.results[idx].value
+    r.render(0)
+    const enabledValues = gl.uniform1f.mock.calls.filter((c) => c[0] === enabledLoc).map((c) => c[1])
+    expect(enabledValues.every((v) => v === 0)).toBe(true)
+    expect(gl.activeTexture.mock.calls.some((c) => c[0] === gl.TEXTURE3)).toBe(false)
+
+    // 失败后永久短路：第二次调用不产生新的 FBO 检查
+    const checks = gl.checkFramebufferStatus.mock.calls.length
+    r.precomputeClarity({ naturalWidth: 8, naturalHeight: 8 } as HTMLImageElement)
+    expect(gl.checkFramebufferStatus.mock.calls.length).toBe(checks)
+    warn.mockRestore()
+  })
+
+  it("degrades when an aux shader fails to compile, without throwing", () => {
+    const { r, gl } = makeRenderer()
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    // 主程序构造期前两次 compile 检查为 true，第三次（luma aux vertex）起失败
+    let n = 0
+    gl.getShaderParameter.mockImplementation(() => ++n <= 2)
+    r.setImage({ width: 8, height: 8 } as HTMLImageElement)
+    expect(() => r.precomputeClarity({ naturalWidth: 8, naturalHeight: 8 } as HTMLImageElement)).not.toThrow()
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(gl.framebufferTexture2D).not.toHaveBeenCalled()
+    warn.mockRestore()
+  })
+
+  it("dispose deletes FBO, both map textures and both aux programs before parent teardown", () => {
+    const { r, gl } = makeRenderer()
+    r.setImage({ width: 8, height: 8 } as HTMLImageElement)
+    r.precomputeClarity({ naturalWidth: 8, naturalHeight: 8 } as HTMLImageElement)
+    const fbo = gl.createFramebuffer.mock.results[0].value
+    // 纹理身份从 FBO 附件参数取（Pass1/3 附 clarityTex，Pass2 附 scratchTex），
+    // 不依赖 createTexture 序号——setImage 的 imgTex 也占一个创建序号
+    const attachments = gl.framebufferTexture2D.mock.calls.map((c) => c[3])
+    const clarityTex = attachments[0]
+    const scratchTex = attachments[1]
+    // createProgram 序号稳定：构造期主 program 在前，辅助 program 惰性创建在后
+    const lumaProg = gl.createProgram.mock.results[1].value
+    const blurProg = gl.createProgram.mock.results[2].value
+
+    r.dispose()
+    expect(gl.deleteFramebuffer).toHaveBeenCalledWith(fbo)
+    expect(gl.deleteTexture).toHaveBeenCalledWith(clarityTex)
+    expect(gl.deleteTexture).toHaveBeenCalledWith(scratchTex)
+    expect(gl.deleteProgram).toHaveBeenCalledWith(lumaProg)
+    expect(gl.deleteProgram).toHaveBeenCalledWith(blurProg)
+    // 主 program（父类 teardown）仍释放，且晚于辅助纹理
+    const mainProg = gl.createProgram.mock.results[0].value
+    expect(gl.deleteProgram).toHaveBeenCalledWith(mainProg)
+    expect(gl.deleteBuffer).toHaveBeenCalled()
+    expect(gl.deleteTexture.mock.invocationCallOrder[0]).toBeLessThan(
+      gl.deleteProgram.mock.invocationCallOrder.at(-1)!,
+    )
+    // 主程序 2 shader + 两个 aux program 各 2 shader = 6
+    expect(gl.deleteShader).toHaveBeenCalledTimes(6)
+  })
+
+  it("dispose after degradation does not throw and still runs parent teardown", () => {
+    const { r, gl } = makeRenderer()
+    vi.spyOn(console, "warn").mockImplementation(() => {})
+    gl.checkFramebufferStatus.mockReturnValue(0)
+    r.setImage({ width: 8, height: 8 } as HTMLImageElement)
+    r.precomputeClarity({ naturalWidth: 8, naturalHeight: 8 } as HTMLImageElement)
+    expect(() => r.dispose()).not.toThrow()
+    expect(gl.deleteProgram).toHaveBeenCalled() // 主 program 父类 teardown 照常
   })
 })
 

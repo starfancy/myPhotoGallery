@@ -39,7 +39,9 @@ export class LutRenderer {
   private vbo: WebGLBuffer
   private vertShader: WebGLShader
   private fragShader: WebGLShader
-  private imgTex: WebGLTexture | null = null
+  // Phase 4：清晰度 luma pass 需要采样原图纹理，private→protected 是本特性唯一父类接缝；
+  // 纹理的上传/生命周期仍完全由本类 setImage 管理，子类只读取引用绑定到 FBO pass。
+  protected imgTex: WebGLTexture | null = null
   private lutCache = new Map<string, WebGLTexture>()
   private activeLut: WebGLTexture | null = null
   private uImage: WebGLUniformLocation | null
