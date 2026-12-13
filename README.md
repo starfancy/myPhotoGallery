@@ -17,13 +17,28 @@ they are.
   automatically on a daily schedule.
 - Grid browsing (justified / masonry layouts) with a lightbox that includes an
   EXIF side panel and an RGB histogram panel.
-- Style-filter preview: a lightbox button opens a dedicated page that applies
-  WebGL 2 3D-LUT film emulation (Fujifilm Classic Chrome / Velvia / Acros, etc.)
-  to the current photo, with strength slider, hold-to-compare-original,
-  collapsible thumbnail strip grouped by filter family, and one-click JPEG
-  export at either 1600-px preview size or full original resolution. LUT files
-  live in `<data_dir>/luts/<group>/`; admins enable/disable, rename, and reorder
-  them on a `/admin/luts` page with per-group select-all.
+- In-browser photo grading: a lightbox button opens a dedicated editor built on
+  pure front-end WebGL 2 real-time rendering. Edits live only in browser memory,
+  never write back to the originals, and add no new runtime dependencies. Three
+  tool groups — ① Basic adjustments: 15 sliders covering exposure, contrast,
+  highlights/shadows, whites/blacks, temperature/tint, vibrance/saturation,
+  dehaze, vignette amount/midpoint, grain, and clarity, plus a master/R/G/B
+  four-channel tone
+  curve (control-point editing baked to a 1D LUT on release) and a live RGB
+  histogram; ② Film filters: 3D-LUT emulation stacked in the same shader
+  pipeline as the adjustments, keeping the strength slider, hold-to-compare,
+  and a family-grouped thumbnail strip; ③ Crop & rotate: 90° step rotation with
+  a normalized crop box (rule-of-thirds grid, eight handles, dimmed outside);
+  you frame on the full image while editing, pressing "Done" applies the crop to
+  the preview, and export renders the cropped pixels. A fit/100% two-tier
+  preview with pointer panning and hold-to-bypass are included; the 100% tier
+  and full-resolution export for RAW are backed by the server-side
+  `/api/image/{id}/render` endpoint (embedded-JPEG passthrough preferred,
+  rawpy demosaic fallback). One-click export produces a 1600-px preview or
+  full-resolution JPEG with EXIF re-injected, and local images (`local=1`) get
+  the whole pipeline in-browser without any upload. LUT files live in
+  `<data_dir>/luts/<group>/`; admins enable/disable, rename, and reorder them
+  on a `/admin/luts` page with per-group select-all.
 - Batch ZIP download of multiple originals — streamed, zip64-capable, with a
   server-side per-request cap.
 - Audit log of admin and security events, with configurable retention and CSV
