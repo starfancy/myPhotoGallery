@@ -6,6 +6,7 @@ import {
   isDefaultCurveSet,
   type CurveSet,
 } from "../lib/adjustments/curve"
+import { DEFAULT_GEOMETRY, type GeometryState } from "../lib/adjustments/geometry"
 
 describe("useAdjustments", () => {
   beforeEach(() => {
@@ -118,6 +119,50 @@ describe("useAdjustments", () => {
     }
     a.resetAll()
     expect(a.params.value).toEqual(DEFAULT_PARAMS)
+    expect(isDefaultCurveSet(a.curves.value)).toBe(true)
+    await nextTick()
+    expect(a.dirty.value).toBe(false)
+  })
+
+  it("geometry starts at DEFAULT_GEOMETRY and does not affect dirty initially", () => {
+    const a = useAdjustments()
+    expect(a.geometry.value).toEqual(DEFAULT_GEOMETRY)
+    expect(a.dirty.value).toBe(false)
+  })
+
+  it("marks dirty after rotation or crop changes", async () => {
+    const a = useAdjustments()
+    a.geometry.value = { rotation: 90, crop: null }
+    await nextTick()
+    expect(a.dirty.value).toBe(true)
+
+    a.resetGeometry()
+    const cropped: GeometryState = { rotation: 0, crop: { x: 0.1, y: 0.1, w: 0.5, h: 0.5 } }
+    a.geometry.value = cropped
+    await nextTick()
+    expect(a.dirty.value).toBe(true)
+  })
+
+  it("resetGeometry restores rotation and crop without touching scalar params", () => {
+    const a = useAdjustments()
+    a.params.value.exposure = 1
+    a.geometry.value = { rotation: 180, crop: { x: 0.2, y: 0.2, w: 0.4, h: 0.4 } }
+    a.resetGeometry()
+    expect(a.geometry.value).toEqual(DEFAULT_GEOMETRY)
+    expect(a.params.value.exposure).toBe(1)
+  })
+
+  it("resetAll restores scalar params, curves and geometry together", async () => {
+    const a = useAdjustments()
+    a.params.value.exposure = 1
+    a.geometry.value = { rotation: 270, crop: null }
+    a.curves.value = {
+      ...createDefaultCurveSet(),
+      master: [{ x: 0, y: 0 }, { x: 1, y: 0.5 }],
+    }
+    a.resetAll()
+    expect(a.params.value).toEqual(DEFAULT_PARAMS)
+    expect(a.geometry.value).toEqual(DEFAULT_GEOMETRY)
     expect(isDefaultCurveSet(a.curves.value)).toBe(true)
     await nextTick()
     expect(a.dirty.value).toBe(false)

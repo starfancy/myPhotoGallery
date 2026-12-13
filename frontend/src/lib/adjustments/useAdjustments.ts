@@ -1,6 +1,7 @@
 /**
- * 调色参数的组件外状态：响应式标量参数 + 四通道曲线、rAF 合并渲染调度与三级复位。
- * 组件只负责把交互写入 params/curves 并调 scheduleRender(draw)，
+ * 调色参数的组件外状态：响应式标量参数 + 四通道曲线 + 裁剪旋转几何（Phase 5）、
+ * rAF 合并渲染调度与三级复位。
+ * 组件只负责把交互写入 params/curves/geometry 并调 scheduleRender(draw)，
  * 同一帧内的连续拖动只产生一次 GPU draw。composable 不直接碰渲染器。
  */
 import { computed, ref } from "vue"
@@ -18,14 +19,25 @@ import {
   type CurveChannel,
   type CurveSet,
 } from "./curve"
+import {
+  DEFAULT_GEOMETRY,
+  isDefaultGeometry,
+  type GeometryState,
+} from "./geometry"
 
 export function useAdjustments() {
   const params = ref<AdjustmentParams>({ ...DEFAULT_PARAMS })
   const curves = ref<CurveSet>(createDefaultCurveSet())
+  // Phase 5：裁剪/旋转几何独立于 15 槽滑块参数，默认 null 裁剪 + 0° 旋转
+  const geometry = ref<GeometryState>({
+    rotation: DEFAULT_GEOMETRY.rotation,
+    crop: DEFAULT_GEOMETRY.crop,
+  })
   const dirty = computed(
     () =>
       ADJUSTMENT_FIELDS.some((f) => params.value[f] !== 0) ||
-      !isDefaultCurveSet(curves.value),
+      !isDefaultCurveSet(curves.value) ||
+      !isDefaultGeometry(geometry.value),
   )
 
   let frameId: number | null = null
@@ -60,9 +72,18 @@ export function useAdjustments() {
     curves.value = createDefaultCurveSet()
   }
 
+  /** 几何（裁剪/旋转）单独复位，不影响滑块参数与曲线。 */
+  function resetGeometry(): void {
+    geometry.value = {
+      rotation: DEFAULT_GEOMETRY.rotation,
+      crop: DEFAULT_GEOMETRY.crop,
+    }
+  }
+
   function resetAll(): void {
     params.value = { ...DEFAULT_PARAMS }
     curves.value = createDefaultCurveSet()
+    geometry.value = { ...DEFAULT_GEOMETRY }
   }
 
   /** 按住看原图等场景临时整体替换参数（恢复时由调用方自行保存旧值）。 */
@@ -73,6 +94,7 @@ export function useAdjustments() {
   return {
     params,
     curves,
+    geometry,
     dirty,
     scheduleRender,
     resetField,
@@ -80,6 +102,7 @@ export function useAdjustments() {
     resetAll,
     resetChannel,
     resetCurves,
+    resetGeometry,
     replaceParams,
   }
 }
