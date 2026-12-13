@@ -156,22 +156,24 @@ function onPointContextMenu(index: number): void {
   -webkit-user-select: none;
 }
 .curve-editor-head {
-  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
 }
-.curve-title { color: #ccc; }
-.curve-tabs { display: flex; gap: 4px; }
+.curve-title { color: #ccc; white-space: nowrap; flex-shrink: 0; }
+.curve-tabs { display: flex; gap: 3px; }
 .curve-tab {
   background: transparent; border: 1px solid #555; color: #ccc;
-  border-radius: 4px; padding: 2px 8px; font-size: 12px; cursor: pointer;
+  border-radius: 4px; padding: 1px 6px; font-size: 11px; cursor: pointer;
 }
 .curve-tab.active { border-color: #8ab4f8; color: #8ab4f8; }
 .curve-tab.is-r.active { border-color: #f28b82; color: #f28b82; }
 .curve-tab.is-g.active { border-color: #81c995; color: #81c995; }
 .curve-tab.is-b.active { border-color: #8ab4f8; color: #8ab4f8; }
+/* 与滑块组的「复位本组」同款弱化风格，避免头部按钮过重 */
 .curve-reset {
-  background: transparent; border: 1px solid #555; color: #ccc;
-  border-radius: 4px; padding: 2px 8px; font-size: 12px; cursor: pointer;
+  background: transparent; border: none; color: #777;
+  border-radius: 4px; padding: 1px 6px; font-size: 11px; cursor: pointer;
 }
+.curve-reset:hover:not(:disabled) { color: #bbb; background: rgba(255, 255, 255, 0.06); }
 .curve-reset:disabled { opacity: 0.4; cursor: default; }
 .curve-svg {
   width: 100%; height: 160px;

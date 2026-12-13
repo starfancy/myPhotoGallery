@@ -111,8 +111,9 @@ function formatValue(v: number): string {
 }
 .adjust-group-head { margin-bottom: 2px; }
 .adjust-row {
-  display: grid; grid-template-columns: 72px 1fr 44px;
-  align-items: center; gap: 8px;
+  /* 压缩标签列/数值列与间距，把默认面板宽度尽量让给滑块轨道 */
+  display: grid; grid-template-columns: 66px 1fr 34px;
+  align-items: center; gap: 6px;
 }
 .adjust-label { color: #ddd; }
 .adjust-value { text-align: right; color: #999; font-variant-numeric: tabular-nums; }
