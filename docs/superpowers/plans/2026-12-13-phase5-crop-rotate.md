@@ -1384,7 +1384,9 @@ git commit -m "feat(adjust): CropOverlay 裁剪覆盖层（九宫格/8 手柄/�
 
 ## Task 6: FilterPreviewView 接线（wrap、覆盖层、几何卡片、rAF、按住看原图绕过几何）
 
-> **真机冒烟导出帧接线（2026-12-13）**：onDownload 与 onDownloadOriginal 在 render/exportJpeg 前调 `renderer.setExportGeometry(geometry.value)`，finally 先 `setGeometry(geometry.value)` 退出导出帧再恢复纹理（顺序不能反，否则 setImage 重放会按完整几何把预览 backing 钉成裁剪尺寸），最后统一 render。两个视图 mock 同步补 setExportGeometry。
+> **真机冒烟导出帧接线（2026-12-13）**：onDownload 与 onDownloadOriginal 在 render/exportJpeg 前调 `renderer.setExportGeometry(geometry.value)`，finally 先同步帧态再恢复纹理（顺序不能反，否则 setImage 重放会按完整几何把预览 backing 钉成裁剪尺寸），最后统一 render。两个视图 mock 同步补 setExportGeometry。
+>
+> **第四轮真机修正（2026-12-13，「完成」后预览不应用裁剪）**：spec §6.4 要求预览与导出同一变换，双态初版把预览永久剥离 crop，点完成只关 overlay，用户看不到裁剪结果。最终帧态与编辑状态挂钩：视图新增 `syncGeometryFrame()`——`cropMode=true`（编辑中）走 setGeometry 预览帧（完整画面+DOM 选区），`cropMode=false`（点完成/应用态）走 setExportGeometry 完整几何帧（预览直接呈现裁剪结果）；onCropToggle/onCropExit 切换时调用，全部复位、按住看原图恢复、两个下载 finally 统一走该函数；heldGeometry 死变量随之删除。回归两条：完成→setExportGeometry 且再进裁剪→setGeometry；完成态下载 finally 回应用帧（setGeometry 零调用）。
 
 **Files:**
 - Modify: `frontend/src/views/FilterPreviewView.vue`
@@ -1749,7 +1751,7 @@ git commit -m "feat(adjust): 编辑器接线裁剪旋转（覆盖层/几何卡�
 - [x] **Step 1: 全量单测 + 类型检查**
 
 Run: `cd frontend && npx vitest run`
-Expected: 全绿。**实测（2026-12-13）：89 个测试文件 / 750 个测试全绿** = 701 基线 + 49 新增（含真机冒烟三轮修复的 8 条回归：漂移闭环 2、包含块局部坐标 1、预览/导出双态 3、手柄二次抓取坐标空间 2）。
+Expected: 全绿。**实测（2026-12-13）：89 个测试文件 / 752 个测试全绿** = 701 基线 + 51 新增（含真机冒烟四轮修复的 10 条回归：漂移闭环 2、包含块局部坐标 1、预览/导出双态 3、手柄二次抓取坐标空间 2、完成应用帧 2）。
 Run: `cd frontend && npx vue-tsc --noEmit`
 Expected: 无错误。
 

@@ -82,7 +82,7 @@
                   class="geom-toggle"
                   data-test="crop-toggle"
                   :disabled="!rendererReady"
-                  @click="cropMode = !cropMode"
+                  @click="onCropToggle"
                 >{{ cropMode ? "退出裁剪" : "裁剪" }}</button>
               </div>
               <p v-if="cropMode" class="geom-hint">画面上拖框新建裁剪，拖框体移动、拖手柄缩放；工具条旋转与复位</p>
@@ -131,7 +131,7 @@
             @update:geometry="onGeometryUpdate"
             @rotate="onGeometryRotate"
             @reset="onGeometryReset"
-            @exit="cropMode = false"
+            @exit="onCropExit"
           />
         </div>
         <div v-if="fallbackMsg" class="fp-fallback">{{ fallbackMsg }}</div>
@@ -317,9 +317,7 @@ let histogramTimer: number | null = null
 let disposed = false
 /** 按住看原图期间暂存的调色参数，松开时整体恢复 */
 const heldParams = ref<AdjustmentParams>({ ...DEFAULT_PARAMS })
-/** 按住看原图期间暂存的几何，松开时整体恢复（geometry 只整体替换不改写，存引用即可） */
-const heldGeometry = ref<GeometryState>({ ...DEFAULT_GEOMETRY })
-/** 裁剪模式：仅控制 CropOverlay 挂载，几何参数本身不受模式开关影响 */
+/** 裁剪模式：控制 CropOverlay 挂载与渲染器帧态（编辑=预览帧，退出=应用帧） */
 const cropMode = ref(false)
 
 // ---- 本地模式拖拽选图 ----
@@ -692,8 +690,8 @@ function onResetGroup(key: AdjustmentGroupDef["key"]): void {
 function onResetAll(): void {
   resetAdjustments()
   renderer?.setCurve(identityCurveLut())
-  // resetAdjustments 已把 composable 的 geometry 复位，同步给渲染器恢复源尺寸 canvas
-  renderer?.setGeometry(geometry.value)
+  // resetAdjustments 已把 composable 的 geometry 复位，按当前编辑状态同步帧态
+  syncGeometryFrame()
   applyAdjustments()
 }
 
@@ -721,9 +719,33 @@ function onResetChannel(ch: CurveChannel): void {
 // ---- 几何（裁剪/旋转）：状态在 composable，rAF 合并上传渲染器 ----
 function applyGeometry(): void {
   if (disposed) return
+  // 拖框只发生在编辑态（overlay 挂载），固定走预览帧：完整画面 + DOM 选区
   renderer?.setGeometry(geometry.value)
   renderer?.render(currentMix)
   scheduleHistogram()
+}
+
+/**
+ * 按编辑状态同步渲染器帧态：
+ * 编辑中（cropMode）= 预览帧，剥离 crop 显示完整画面以便框选；
+ * 退出编辑（完成/应用态）= 完整几何帧，预览直接呈现裁剪结果，与导出同一变换（spec §6.4）。
+ */
+function syncGeometryFrame(): void {
+  if (!renderer) return
+  if (cropMode.value) renderer.setGeometry(geometry.value)
+  else renderer.setExportGeometry(geometry.value)
+}
+
+function onCropToggle(): void {
+  cropMode.value = !cropMode.value
+  syncGeometryFrame()
+  renderer?.render(currentMix)
+}
+
+function onCropExit(): void {
+  cropMode.value = false
+  syncGeometryFrame()
+  renderer?.render(currentMix)
 }
 
 function onGeometryUpdate(g: GeometryState): void {
@@ -746,8 +768,6 @@ function holdStart() {
   if (!renderer) return
   heldMix = currentMix
   heldParams.value = { ...adjustParams.value }
-  // geometry 只整体替换不改写，存当前引用；松开时同一引用回传（测试以 toBe 锁定）
-  heldGeometry.value = geometry.value
   // 同时绕过曲线（恒等 LUT）、调色（恒等参数）、几何（恒等 UV/源尺寸）与 LUT（mix=0），展示未加工原图
   renderer.setCurve(identityCurveLut())
   renderer.setAdjustments({ ...DEFAULT_PARAMS })
@@ -756,10 +776,10 @@ function holdStart() {
 }
 function holdEnd() {
   if (heldMix === null || !renderer) return
-  // 完整恢复按住前的曲线、调色参数、几何与 LUT 强度
+  // 完整恢复按住前的曲线、调色参数、几何与 LUT 强度（帧态按编辑状态选）
   renderer.setCurve(buildCurveSetLut(curves.value))
   renderer.setAdjustments(heldParams.value)
-  renderer.setGeometry(heldGeometry.value)
+  syncGeometryFrame()
   renderer.render(heldMix)
   heldMix = null
 }
@@ -802,8 +822,8 @@ async function onDownload() {
     console.warn("download failed", err)
     window.alert("下载失败")
   } finally {
-    // 恢复预览帧：完整画面 + 仅旋转，DOM 裁剪框继续作为选区叠加
-    renderer?.setGeometry(geometry.value)
+    // 按编辑状态恢复帧态：编辑中回完整画面，已应用裁剪则保持裁剪结果
+    syncGeometryFrame()
     renderer?.render(currentMix)
   }
 }
@@ -864,11 +884,11 @@ async function onDownloadOriginal() {
     // 卸载后挂起回调落到 catch（渲染器已置空）：不再弹伪造的失败提示
     if (!cancelled) window.alert("原尺寸下载失败")
   } finally {
-    // 先退出导出帧（exportFrame=false），再恢复纹理：否则 setImage 重放会按完整几何
-    // 把预览 canvas 钉成裁剪尺寸。放在 finally 保证 exportJpeg 抛错时也恢复，
-    // 否则 canvas 会停在全尺寸源/裁剪 backing 上而 UI 仍显示适屏
+    // 先同步帧态（编辑中=预览帧/已应用=完整几何帧），再恢复纹理：
+    // setImage 会按渲染器当前 exportFrame 标志重放 backing 尺寸，顺序不能反。
+    // 放在 finally 保证 exportJpeg 抛错时也恢复，否则 canvas 会停在错误 backing 上
     if (!cancelled && renderer) {
-      renderer.setGeometry(geometry.value)
+      syncGeometryFrame()
       // 适屏档临时换过纹理：恢复 1600 缩略图；100% 档保留全尺寸纹理
       if (previewTier.value === "fit" && lastImg) {
         renderer.setImage(lastImg)

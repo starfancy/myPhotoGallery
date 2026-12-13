@@ -838,12 +838,12 @@ describe("FilterPreviewView", () => {
     // 适屏档：临时 setImage(全尺寸源) + 导出后 setImage(lastImg) 恢复，共 3 次
     expect(r.setImage).toHaveBeenCalledTimes(3)
     expect(r.exportJpeg).toHaveBeenCalledWith(0.95)
-    // 几何：导出帧在 exportJpeg 前进入，finally 恢复预览帧
-    expect(r.setExportGeometry).toHaveBeenCalledTimes(1)
+    // 几何：非编辑态（cropMode=false）全程应用帧——导出前进入、finally 再同步一次，共 2 次
+    expect(r.setExportGeometry).toHaveBeenCalledTimes(2)
     expect(r.setExportGeometry.mock.invocationCallOrder[0]).toBeLessThan(
       r.exportJpeg.mock.invocationCallOrder[0],
     )
-    expect(r.setGeometry).toHaveBeenCalled()
+    expect(r.setGeometry).not.toHaveBeenCalled()
     vi.unstubAllGlobals()
   })
 
@@ -1192,6 +1192,69 @@ describe("FilterPreviewView", () => {
     expect(r.setGeometry.mock.calls.at(-1)[0]).toEqual({ rotation: 0, crop: null })
     await holdBtn.trigger("pointerup")
     expect(r.setGeometry.mock.calls.at(-1)[0]).toBe(held)
+    vi.unstubAllGlobals()
+  })
+
+  it("几何：完成退出编辑后把裁剪应用到预览，再点裁剪回完整画面工作区", async () => {
+    stubLandscapeImage()
+    stubUrl()
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      cb(0); return 1
+    })
+    vi.stubGlobal("fetch", lutsAwareFetch())
+    const w = mount(FilterPreviewView)
+    await flushPromises()
+    const r = instances()[0]
+    await w.findAll('[data-test="side-tab"]')[1].trigger("click")
+    await w.get('[data-test="crop-toggle"]').trigger("click")
+    await flushPromises()
+    const crop = { x: 0.1, y: 0.1, w: 0.5, h: 0.5 }
+    w.findComponent({ name: "CropOverlay" }).vm.$emit("update:geometry", {
+      rotation: 0, crop,
+    })
+    await flushPromises()
+    r.setExportGeometry.mockClear()
+    r.setGeometry.mockClear()
+
+    // 完成：退出编辑，完整几何（含 crop）应用到预览帧
+    await w.get('[data-test="crop-done"]').trigger("click")
+    expect(w.findComponent({ name: "CropOverlay" }).exists()).toBe(false)
+    expect(r.setExportGeometry).toHaveBeenCalledTimes(1)
+    expect(r.setExportGeometry.mock.calls[0][0].crop).toEqual(crop)
+
+    // 再点裁剪进入编辑：回预览帧（完整画面 + DOM 选区），crop 状态不丢
+    await w.get('[data-test="crop-toggle"]').trigger("click")
+    expect(w.findComponent({ name: "CropOverlay" }).exists()).toBe(true)
+    expect(r.setGeometry).toHaveBeenCalledTimes(1)
+    expect(r.setGeometry.mock.calls[0][0].crop).toEqual(crop)
+    vi.unstubAllGlobals()
+  })
+
+  it("几何：完成态下下载结束后恢复应用帧，不把预览退回完整画面", async () => {
+    stubLandscapeImage()
+    stubUrl()
+    stubBlobArrayBuffer()
+    vi.stubGlobal("fetch", lutsAwareFetch())
+    const w = mount(FilterPreviewView)
+    await flushPromises()
+    const r = instances()[0]
+    await w.findAll('[data-test="side-tab"]')[1].trigger("click")
+    await w.get('[data-test="crop-toggle"]').trigger("click")
+    await flushPromises()
+    w.findComponent({ name: "CropOverlay" }).vm.$emit("update:geometry", {
+      rotation: 0, crop: { x: 0.1, y: 0.1, w: 0.5, h: 0.5 },
+    })
+    await flushPromises()
+    await w.get('[data-test="crop-done"]').trigger("click")
+    r.setExportGeometry.mockClear()
+    r.setGeometry.mockClear()
+
+    const dl = w.findAll("button").find((b) => b.text().includes("下载 JPEG"))!
+    await dl.trigger("click")
+    await flushPromises()
+    // 导出进入应用帧；finally 恢复时 cropMode=false，必须回到应用帧而非预览帧
+    expect(r.setExportGeometry).toHaveBeenCalled()
+    expect(r.setGeometry).not.toHaveBeenCalled()
     vi.unstubAllGlobals()
   })
 

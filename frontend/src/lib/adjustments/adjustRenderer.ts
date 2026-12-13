@@ -115,8 +115,8 @@ export class AdjustRenderer extends LutRenderer {
   }
 
   /**
-   * 导出帧：应用完整几何（含 crop），canvas backing 钉到裁剪后像素尺寸。
-   * 调用方在 toBlob 后需再调 setGeometry 恢复预览帧。
+   * 应用帧：完整几何（含 crop），canvas backing 钉到裁剪后像素尺寸。
+   * 用于「完成裁剪」后的预览呈现与导出；视图按编辑状态在 setGeometry/本方法间切换。
    */
   setExportGeometry(g: GeometryState): void {
     this.geometry = {
