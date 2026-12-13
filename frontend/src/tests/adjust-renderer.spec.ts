@@ -78,7 +78,7 @@ describe("AdjustRenderer", () => {
     const fragCalls = gl.shaderSource.mock.calls.map((c) => c[1] as string)
     const frag = fragCalls.find((s) => s.includes("sampler3D"))!
     expect(frag).toMatch(/precision\s+mediump\s+sampler3D;/)
-    expect(frag).toContain("u_params[14]")
+    expect(frag).toContain("u_params[15]")
   })
 
   it("queries the u_params uniform location by the exact shader name", () => {
