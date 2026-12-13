@@ -909,6 +909,7 @@ git commit -m "feat(adjust): 几何状态并入 useAdjustments（dirty 联动与
 - Test: `frontend/src/tests/crop-overlay.spec.ts`
 
 **Interfaces:**
+- 实施勘误（2026-12-13，真机冒烟发现）：brief 初稿的 `toSource` 用实时 `props.geometry` 反演，真机上父组件每次 emit 回流更新 prop 后，`displayToSource` 穿过已移动的裁剪矩形导致静止指针映射出变化源坐标——框/九宫格反馈漂移、不跟手。jsdom 用例因未把 emit 灌回 props 而漏检。**最终方案：pointerdown 时 `captureFrame()` 冻结几何帧存进 Drag 状态，整个手势的 toSource/手柄基准矩形全部读冻结帧，渲染仍用实时 props。** 回归测试两条（平移/手柄各一）：emit 后 setProps 灌回，静止指针重复 move 结果必须恒定（742 测试基线）。
 - Consumes：Task 1 的 `GeometryState/CropRect/displayRect/displayToSource`。
 - Produces：
   - Props：`geometry: GeometryState`。

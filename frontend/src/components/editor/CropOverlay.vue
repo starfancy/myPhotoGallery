@@ -72,9 +72,9 @@ const HANDLES: HandleDef[] = [
 ]
 
 type Drag =
-  | { kind: "draw"; sx0: number; sy0: number }
-  | { kind: "move"; sx0: number; sy0: number; orig: CropRect }
-  | { kind: "handle"; h: HandleDef }
+  | { kind: "draw"; frame: GeometryState; sx0: number; sy0: number }
+  | { kind: "move"; frame: GeometryState; sx0: number; sy0: number; orig: CropRect }
+  | { kind: "handle"; frame: GeometryState; h: HandleDef }
 
 /** 覆盖层根元素：pointerdown 时记录，后续 move/up 的坐标换算都以它为定位参照。 */
 const rootEl = ref<HTMLElement | null>(null)
@@ -117,13 +117,25 @@ function handleStyle(h: HandleDef): Record<string, string> {
 
 const clamp01 = (v: number): number => Math.min(1, Math.max(0, v))
 
+/**
+ * 冻结手势起点的几何帧：拖拽期间父组件会把每次 emit 的 geometry 灌回 props，
+ * 若 toSource 用实时 props，displayToSource 会穿过已移动的裁剪矩形反演，
+ * 静止指针也会映射出变化的源坐标（反馈漂移、框不跟手）。整个手势必须用同一帧。
+ */
+function captureFrame(): GeometryState {
+  return {
+    rotation: props.geometry.rotation,
+    crop: props.geometry.crop ? { ...props.geometry.crop } : null,
+  }
+}
+
 /** 指针事件 → 源图归一化坐标（旋转轴交换由 displayToSource 统一吸收）。 */
-function toSource(e: PointerEvent): [number, number] {
+function toSource(e: PointerEvent, frame: GeometryState): [number, number] {
   const el = rootEl.value ?? (e.currentTarget as HTMLElement)
   const rect = el.getBoundingClientRect()
   const dx = clamp01((e.clientX - rect.left) / rect.width)
   const dy = clamp01((e.clientY - rect.top) / rect.height)
-  return displayToSource(props.geometry, dx, dy)
+  return displayToSource(frame, dx, dy)
 }
 
 /** 规整矩形：允许翻转、钳边界、最小边守卫；不合法返回 null（调用方丢弃该帧）。 */
@@ -150,52 +162,55 @@ function onOverlayPointerDown(e: PointerEvent): void {
   // 裁剪框/工具条已 .stop，走到这里的都是框外拖框手势
   capture(e, e.currentTarget as HTMLElement)
   rootEl.value = e.currentTarget as HTMLElement
-  const [sx, sy] = toSource(e)
-  drag = { kind: "draw", sx0: sx, sy0: sy }
+  const frame = captureFrame()
+  const [sx, sy] = toSource(e, frame)
+  drag = { kind: "draw", frame, sx0: sx, sy0: sy }
 }
 
 function onBoxPointerDown(e: PointerEvent): void {
   capture(e, e.currentTarget as HTMLElement)
   rootEl.value = (e.currentTarget as HTMLElement).closest(".crop-overlay") as HTMLElement
-  const [sx, sy] = toSource(e)
+  const frame = captureFrame()
+  const [sx, sy] = toSource(e, frame)
   // crop=null 时裁剪框满幅、不存在「框外」区域：在框体起手即新建拖框，
   // 已有裁剪时框体起手才是平移
-  if (props.geometry.crop === null) {
-    drag = { kind: "draw", sx0: sx, sy0: sy }
+  if (frame.crop === null) {
+    drag = { kind: "draw", frame, sx0: sx, sy0: sy }
     return
   }
   drag = {
     kind: "move",
+    frame,
     sx0: sx,
     sy0: sy,
-    orig: { ...props.geometry.crop },
+    orig: { ...frame.crop },
   }
 }
 
 function onHandlePointerDown(e: PointerEvent, h: HandleDef): void {
   capture(e, e.currentTarget as HTMLElement)
   rootEl.value = (e.currentTarget as HTMLElement).closest(".crop-overlay") as HTMLElement
-  drag = { kind: "handle", h }
+  drag = { kind: "handle", frame: captureFrame(), h }
 }
 
 function onPointerMove(e: PointerEvent): void {
   if (!drag) return
-  const [px, py] = toSource(e)
+  const [px, py] = toSource(e, drag.frame)
   if (drag.kind === "draw") {
     emitCrop(normalizeCrop(drag.sx0, drag.sy0, px, py))
     return
   }
   if (drag.kind === "move") {
     const nx = clamp01(drag.orig.x + (px - drag.sx0))
-    const ny = clamp01(drag.orig.y + (py - drag.sy0))
+    const ny = clamp01(drag.orig.y + (px - drag.sy0))
     // 钳制保证不越界（宽高不变，clamp 到 1-w/1-h）
     const cx = Math.min(nx, 1 - drag.orig.w)
     const cy = Math.min(ny, 1 - drag.orig.h)
     emitCrop({ x: cx, y: cy, w: drag.orig.w, h: drag.orig.h })
     return
   }
-  // handle：固定对边，拖哪边改哪边
-  const base = props.geometry.crop ?? FULL_CROP
+  // handle：固定对边，拖哪边改哪边；基准矩形同样取冻结帧，不能读实时 props
+  const base = drag.frame.crop ?? FULL_CROP
   let x0 = base.x
   let y0 = base.y
   let x1 = base.x + base.w

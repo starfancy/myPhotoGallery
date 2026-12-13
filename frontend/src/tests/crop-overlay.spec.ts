@@ -169,4 +169,47 @@ describe("CropOverlay", () => {
     w.get('[data-test="crop-overlay"]').element.dispatchEvent(ev)
     expect(ev.defaultPrevented).toBe(true)
   })
+
+  /** 真实父组件闭环：每次 emit 后新 geometry 灌回 props（视图 onGeometryUpdate 的行为）。 */
+  async function syncProps(wrapper: ReturnType<typeof mount>) {
+    const payload = wrapper.emitted("update:geometry")!.at(-1)![0] as GeometryState
+    await wrapper.setProps({ geometry: payload })
+  }
+
+  it("闭环回归：框体平移时 props 回流不产生漂移，静止指针的重复 move 结果恒定", async () => {
+    const g: GeometryState = {
+      rotation: 0,
+      crop: { x: 0.2, y: 0.2, w: 0.6, h: 0.6 },
+    }
+    const w = mountOverlay(g)
+    stubRect(w)
+    const root = w.get('[data-test="crop-overlay"]').element
+    await w.get(".crop-box").element.dispatchEvent(pointer("pointerdown", 50, 50))
+    await root.dispatchEvent(pointer("pointermove", 80, 80))
+    const first = (w.emitted("update:geometry")!.at(-1)![0] as GeometryState).crop!
+    await syncProps(w)
+    // 指针停在 (80,80) 不动，再发一次 move：有反馈漂移时结果会继续变化
+    await root.dispatchEvent(pointer("pointermove", 80, 80))
+    const second = (w.emitted("update:geometry")!.at(-1)![0] as GeometryState).crop!
+    expect(second).toEqual(first)
+    // 跟手性：显示位移 .3 在源空间（rotation 0）也是 .3，框从 .2 移到 .38（未撞 .4 的边）
+    expect(second.x).toBeCloseTo(0.38, 6)
+  })
+
+  it("闭环回归：手柄缩放时 props 回流不产生漂移，静止指针的重复 move 结果恒定", async () => {
+    const g: GeometryState = {
+      rotation: 0,
+      crop: { x: 0.2, y: 0.2, w: 0.6, h: 0.6 },
+    }
+    const w = mountOverlay(g)
+    stubRect(w)
+    const root = w.get('[data-test="crop-overlay"]').element
+    await w.get('[data-handle="se"]').element.dispatchEvent(pointer("pointerdown", 80, 80))
+    await root.dispatchEvent(pointer("pointermove", 95, 95))
+    const first = (w.emitted("update:geometry")!.at(-1)![0] as GeometryState).crop!
+    await syncProps(w)
+    await root.dispatchEvent(pointer("pointermove", 95, 95))
+    const second = (w.emitted("update:geometry")!.at(-1)![0] as GeometryState).crop!
+    expect(second).toEqual(first)
+  })
 })
