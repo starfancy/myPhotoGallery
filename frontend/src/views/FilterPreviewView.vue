@@ -108,7 +108,7 @@
         @pointercancel="onSidePointerUp"
         @keydown="onSideKeydown"
       ></div>
-      <main class="fp-stage">
+      <main ref="stageEl" class="fp-stage">
         <div
           class="fp-canvas-wrap"
           :class="{ 'is-full': previewTier === 'full' }"
@@ -285,6 +285,7 @@ const name = ref(String(route.query.name ?? ""))
 const imageId = route.query.image_id ? Number(route.query.image_id) : null
 
 const canvasEl = ref<HTMLCanvasElement | null>(null)
+const stageEl = ref<HTMLElement | null>(null)
 const fileInputEl = ref<HTMLInputElement | null>(null)
 const fallbackMsg = ref("")
 const rendererReady = ref(false)
@@ -561,6 +562,8 @@ async function switchToFull(): Promise<void> {
     renderer.setImage(img)
     renderer.render(currentMix)
     previewTier.value = "full"
+    // 100% 档：fitCanvas 清除适屏 CSS 盒，按物理像素显示
+    fitCanvas()
     panX.value = 0
     panY.value = 0
   } catch (err) {
@@ -583,6 +586,7 @@ async function switchToFit(): Promise<void> {
     renderer.render(currentMix)
   }
   previewTier.value = "fit"
+  fitCanvas()
   panX.value = 0
   panY.value = 0
   // 切档可能发生在拖拽手势未正常收尾时：复位平移标记，避免残留拖拽中状态
@@ -615,10 +619,38 @@ function onPanEnd(): void {
 }
 
 let cancelled = false
+let stageResizeObserver: ResizeObserver | null = null
+
+/**
+ * 适屏档：按舞台盒与 canvas backing 的比例显式计算 contain CSS 尺寸，
+ * 让 canvas CSS 盒严格保持 backing 宽高比——wrap 与裁剪覆盖层据此和画面像素盒对齐。
+ * 不能依赖 max-width/max-height 百分比：flex 嵌套下百分比高度循环依赖，
+ * 纵向裁剪 backing 会被 object-fit 压进错误比例的盒（两侧黑边、选区与结果错位）。
+ * 100% 档清除样式，按物理像素显示并由 wrap 的 transform 平移。
+ */
+function fitCanvas(): void {
+  const canvas = canvasEl.value
+  const stage = stageEl.value
+  if (!canvas) return
+  if (previewTier.value === "full" || !stage) {
+    canvas.style.width = ""
+    canvas.style.height = ""
+    return
+  }
+  const sw = stage.clientWidth
+  const sh = stage.clientHeight
+  if (!sw || !sh || !canvas.width || !canvas.height) return
+  const scale = Math.min(sw / canvas.width, sh / canvas.height)
+  canvas.style.width = `${Math.floor(canvas.width * scale)}px`
+  canvas.style.height = `${Math.floor(canvas.height * scale)}px`
+}
+
 onUnmounted(() => {
   cancelled = true
   disposed = true
   if (histogramTimer !== null) window.clearTimeout(histogramTimer)
+  stageResizeObserver?.disconnect()
+  stageResizeObserver = null
   renderer?.dispose()
   renderer = null
 })
@@ -722,6 +754,7 @@ function applyGeometry(): void {
   // 拖框只发生在编辑态（overlay 挂载），固定走预览帧：完整画面 + DOM 选区
   renderer?.setGeometry(geometry.value)
   renderer?.render(currentMix)
+  fitCanvas()
   scheduleHistogram()
 }
 
@@ -734,6 +767,7 @@ function syncGeometryFrame(): void {
   if (!renderer) return
   if (cropMode.value) renderer.setGeometry(geometry.value)
   else renderer.setExportGeometry(geometry.value)
+  fitCanvas()
 }
 
 function onCropToggle(): void {
@@ -894,6 +928,8 @@ async function onDownloadOriginal() {
         renderer.setImage(lastImg)
       }
       renderer.render(currentMix)
+      // setImage 在 syncGeometryFrame 之后又改了 backing，需重新计算 contain 盒
+      fitCanvas()
     }
     downloadingOriginal.value = false
   }
@@ -912,6 +948,7 @@ async function loadLocalFile(file: File) {
     renderer.precomputeClarity(img)
     rendererReady.value = true
     renderer.render(0)
+    fitCanvas()
     // LUT 列表可能已加载完，补渲小样条
     if (filters.value.length > 0) await renderThumbs()
   } catch {
@@ -975,6 +1012,11 @@ onMounted(async () => {
     fallbackMsg.value = err instanceof Error ? err.message : "WebGL 初始化失败"
     return
   }
+  // 舞台尺寸变化（窗口 resize、左侧栏拖拽）时重算 contain 盒
+  if (stageEl.value && typeof ResizeObserver !== "undefined") {
+    stageResizeObserver = new ResizeObserver(() => fitCanvas())
+    stageResizeObserver.observe(stageEl.value)
+  }
   // 2. gallery 模式：加载 1600 缩略图。本地模式：等用户选图（onPickLocal）。
   if (!isLocal) {
     try {
@@ -985,6 +1027,7 @@ onMounted(async () => {
       renderer!.precomputeClarity(img)
       rendererReady.value = true
       renderer!.render(0)
+      fitCanvas()
     } catch {
       if (!cancelled) fallbackMsg.value = "图片加载失败"
       return
@@ -1147,20 +1190,19 @@ async function renderThumbs() {
   display: flex; align-items: center; justify-content: center;
   overflow: hidden; position: relative;
 }
+/* canvas 的 CSS 盒尺寸由 fitCanvas() 按舞台 contain 显式计算（JS 同步 backing 比例），
+   不能用 max-width/max-height 百分比：flex 嵌套下百分比高度循环依赖，
+   纵向裁剪 backing 会被 object-fit 压进错误比例的盒产生黑边、选区与结果错位 */
 .fp-canvas {
-  max-width: 100%; max-height: 100%;
-  object-fit: contain;
+  display: block;
 }
-/* canvas 包一层 shrink-to-fit 定位容器，裁剪覆盖层据此与画面像素盒对齐 */
+/* shrink-to-fit 定位容器：盒尺寸严格等于 canvas CSS 盒，裁剪覆盖层据此与画面像素对齐 */
 .fp-canvas-wrap {
   position: relative;
   display: inline-flex;
-  max-width: 100%;
-  max-height: 100%;
 }
-/* 100% 档：解除适屏约束，按原始像素显示并允许指针拖拽平移 */
+/* 100% 档：按原始像素显示（fitCanvas 清除适屏样式）并允许指针拖拽平移 */
 .fp-canvas-wrap.is-full {
-  max-width: none; max-height: none;
   cursor: grab; touch-action: none;
 }
 .fp-canvas-wrap.is-full:active { cursor: grabbing; }

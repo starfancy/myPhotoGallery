@@ -1387,6 +1387,8 @@ git commit -m "feat(adjust): CropOverlay 裁剪覆盖层（九宫格/8 手柄/�
 > **真机冒烟导出帧接线（2026-12-13）**：onDownload 与 onDownloadOriginal 在 render/exportJpeg 前调 `renderer.setExportGeometry(geometry.value)`，finally 先同步帧态再恢复纹理（顺序不能反，否则 setImage 重放会按完整几何把预览 backing 钉成裁剪尺寸），最后统一 render。两个视图 mock 同步补 setExportGeometry。
 >
 > **第四轮真机修正（2026-12-13，「完成」后预览不应用裁剪）**：spec §6.4 要求预览与导出同一变换，双态初版把预览永久剥离 crop，点完成只关 overlay，用户看不到裁剪结果。最终帧态与编辑状态挂钩：视图新增 `syncGeometryFrame()`——`cropMode=true`（编辑中）走 setGeometry 预览帧（完整画面+DOM 选区），`cropMode=false`（点完成/应用态）走 setExportGeometry 完整几何帧（预览直接呈现裁剪结果）；onCropToggle/onCropExit 切换时调用，全部复位、按住看原图恢复、两个下载 finally 统一走该函数；heldGeometry 死变量随之删除。回归两条：完成→setExportGeometry 且再进裁剪→setGeometry；完成态下载 finally 回应用帧（setGeometry 零调用）。
+>
+> **第五轮真机修正（2026-12-13，裁剪结果区域与选区不一致/纵向裁剪两侧黑边）**：根因是 CSS 盒比例与 canvas backing 脱钩——`.fp-canvas` 用 `max-width/max-height:100% + object-fit:contain`，而 wrap 是 `inline-flex`（高度 auto），canvas 的百分比 max-height 相对 auto 高度父级解析失效；纵向裁剪时 backing 变纵向（如 480×800），CSS 盒宽度停在物理像素、高度被舞台压缩成错误比例（实测 480×487），object-fit 把纵向内容 contain 进错误比例的盒，产生黑边且 wrap（overlay 定位基准）与画面内容错位。试过 flex:none、显式 aspect-ratio、inline-block、height:100% flex 等纯 CSS 组合均因「百分比高度需要确定包含块 + shrink-to-fit 需要 auto 高度」的循环依赖失败。最终方案（真机探针验证）：**JS 显式 contain**——视图新增 `fitCanvas()`，按 `stageEl.clientWidth/Height` 与 `canvas.width/height` 算 `min(sw/cw, sh/ch)` 缩放，直接写 `canvas.style.width/height`；ResizeObserver 观察舞台处理窗口/侧栏 resize；所有 backing 变化点（setImage 各入口、applyGeometry、syncGeometryFrame、档位切换）后调用，100% 档清空样式回物理像素。wrap 简化为 `position:relative; inline-flex` 的 shrink-to-fit 定位容器，与 canvas CSS 盒严格同盒，overlay 百分比定位零偏移。探针实测纵向裁剪 backing 480×800 → CSS 292×487（比例 0.60 精确）、wrap 同盒=true。
 
 **Files:**
 - Modify: `frontend/src/views/FilterPreviewView.vue`
