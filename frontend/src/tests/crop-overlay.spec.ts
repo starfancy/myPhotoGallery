@@ -54,6 +54,42 @@ describe("CropOverlay", () => {
     expect(style).toContain(`height: ${r.h * 100}%`)
   })
 
+  it("九宫格线与手柄使用裁剪框内部局部坐标，不随框的绝对位置双重偏移", () => {
+    // 非满幅裁剪：若子元素错用 overlay 绝对坐标，百分比会相对 crop-box 二次解析而错位
+    const g: GeometryState = {
+      rotation: 0,
+      crop: { x: 0.2, y: 0.1, w: 0.5, h: 0.4 },
+    }
+    const w = mountOverlay(g)
+    const [v1, v2] = w.findAll(".crop-vline")
+    expect(v1.attributes("style")).toContain("left: 33.333")
+    expect(v2.attributes("style")).toContain("left: 66.666")
+    expect(v1.attributes("style")).toContain("top: 0%")
+    expect(v1.attributes("style")).toContain("height: 100%")
+    const [h1, h2] = w.findAll(".crop-hline")
+    expect(h1.attributes("style")).toContain("top: 33.333")
+    expect(h2.attributes("style")).toContain("top: 66.666")
+    expect(h1.attributes("style")).toContain("left: 0%")
+    expect(h1.attributes("style")).toContain("width: 100%")
+    // 8 手柄：角点 0/100%、边中点 50%，全部是框内局部坐标
+    const byHandle = Object.fromEntries(
+      w.findAll(".crop-handle").map((el) => [el.attributes("data-handle"), el.attributes("style")]),
+    )
+    expect(byHandle.nw).toContain("left: 0%")
+    expect(byHandle.nw).toContain("top: 0%")
+    expect(byHandle.n).toContain("left: 50%")
+    expect(byHandle.n).toContain("top: 0%")
+    expect(byHandle.se).toContain("left: 100%")
+    expect(byHandle.se).toContain("top: 100%")
+    expect(byHandle.w).toContain("left: 0%")
+    expect(byHandle.w).toContain("top: 50%")
+    // 任何子元素样式都不得出现框原点 r.x=20%/r.y=10% 的绝对坐标泄漏
+    for (const el of [...w.findAll(".crop-vline"), ...w.findAll(".crop-hline"), ...w.findAll(".crop-handle")]) {
+      expect(el.attributes("style")).not.toContain("20%")
+      expect(el.attributes("style")).not.toContain("10%")
+    }
+  })
+
   it("toolbar emits rotate direction, reset and exit", async () => {
     const w = mountOverlay()
     await w.get('[data-test="crop-rotate-cw"]').trigger("click")

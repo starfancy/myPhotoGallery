@@ -533,6 +533,8 @@ git commit -m "feat(adjust): shader 裁剪旋转 UV 仿射 stage（清晰度改�
 
 ## Task 3: AdjustRenderer 几何 uniform 上传与 canvas 输出尺寸适配
 
+> **真机冒烟架构修正（2026-12-13，覆盖本 Task 原始设计）**：brief 初稿让 `setGeometry` 实时应用完整几何（含 crop），预览 canvas 被 shader 裁成裁剪后像素，与「完整画面上的 DOM 选区」交互模型断裂（框与画面内容无法对齐）。最终双态设计：`setGeometry(g)` 存完整几何但进入**预览帧**（`toPreviewGeometry` 剥离 crop、只旋转，backing 保持完整画面）；新增 `setExportGeometry(g)` 进入**导出帧**（完整几何、backing 钉裁剪像素），toBlob 后视图再调 setGeometry 恢复。render() 的 uniform 与 applyCanvasGeometry 都经 `activeGeometry()` 按帧态取几何。geometry.ts 同步新增 `toPreviewGeometry`（18 个纯函数用例）。
+
 **Files:**
 - Modify: `frontend/src/lib/adjustments/adjustRenderer.ts`
 - Modify: `frontend/src/tests/adjust-renderer.spec.ts`
@@ -903,6 +905,8 @@ git commit -m "feat(adjust): 几何状态并入 useAdjustments（dirty 联动与
 ---
 
 ## Task 5: CropOverlay.vue 裁剪覆盖层组件（九宫格、8 手柄、拖框、旋转、复位）
+
+> **真机冒烟两处修正（2026-12-13）**：① 九宫格线/手柄是 `.crop-box` 的绝对定位子元素，CSS 百分比相对 crop-box 解析，初稿错用 displayRect 的 overlay 绝对坐标，裁剪态产生双重偏移并溢出框体；最终三个样式函数只给框内局部坐标（vline `left:i/3`、hline `top:i/3`、手柄 `(hx+1)/2`），框移动靠 DOM 嵌套自然跟随。② 遮罩从 overlay 整体背景改为 `.crop-box` 的 `box-shadow: 0 0 0 9999px rgba(0,0,0,.35)`，实现框内透明、框外暗化且随框移动。另修复拖拽漂移：pointerdown 时 `captureFrame()` 冻结几何帧，手势内 toSource 与手柄基准全读冻结帧（props 回流不再反馈漂移）。
 
 **Files:**
 - Create: `frontend/src/components/editor/CropOverlay.vue`
@@ -1380,6 +1384,8 @@ git commit -m "feat(adjust): CropOverlay 裁剪覆盖层（九宫格/8 手柄/�
 
 ## Task 6: FilterPreviewView 接线（wrap、覆盖层、几何卡片、rAF、按住看原图绕过几何）
 
+> **真机冒烟导出帧接线（2026-12-13）**：onDownload 与 onDownloadOriginal 在 render/exportJpeg 前调 `renderer.setExportGeometry(geometry.value)`，finally 先 `setGeometry(geometry.value)` 退出导出帧再恢复纹理（顺序不能反，否则 setImage 重放会按完整几何把预览 backing 钉成裁剪尺寸），最后统一 render。两个视图 mock 同步补 setExportGeometry。
+
 **Files:**
 - Modify: `frontend/src/views/FilterPreviewView.vue`
 - Modify: `frontend/src/tests/filter-preview-view.spec.ts`
@@ -1743,7 +1749,7 @@ git commit -m "feat(adjust): 编辑器接线裁剪旋转（覆盖层/几何卡�
 - [x] **Step 1: 全量单测 + 类型检查**
 
 Run: `cd frontend && npx vitest run`
-Expected: 全绿。**实测（2026-12-13）：89 个测试文件 / 740 个测试全绿** = 701 基线 + 39 新增（geometry 15 + shader 2 + renderer 5 + composable 4 + overlay 9 + 视图 4；geometry 实测 15 条而非估的 14 条）。
+Expected: 全绿。**实测（2026-12-13）：89 个测试文件 / 748 个测试全绿** = 701 基线 + 47 新增（含真机冒烟两轮修复的 6 条回归：漂移闭环 2、包含块局部坐标 1、预览/导出双态 3）。
 Run: `cd frontend && npx vue-tsc --noEmit`
 Expected: 无错误。
 

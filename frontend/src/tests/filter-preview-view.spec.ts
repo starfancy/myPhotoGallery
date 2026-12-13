@@ -30,6 +30,7 @@ vi.mock("../lib/adjustments/adjustRenderer", () => {
     setCurve = vi.fn()
     precomputeClarity = vi.fn()
     setGeometry = vi.fn()
+    setExportGeometry = vi.fn()
     readFrameRGBA = vi.fn(() => new Uint8ClampedArray(2 * 2 * 4))
     render = vi.fn()
     exportJpeg = vi.fn(async () => new Blob(["x"], { type: "image/jpeg" }))
@@ -837,6 +838,12 @@ describe("FilterPreviewView", () => {
     // 适屏档：临时 setImage(全尺寸源) + 导出后 setImage(lastImg) 恢复，共 3 次
     expect(r.setImage).toHaveBeenCalledTimes(3)
     expect(r.exportJpeg).toHaveBeenCalledWith(0.95)
+    // 几何：导出帧在 exportJpeg 前进入，finally 恢复预览帧
+    expect(r.setExportGeometry).toHaveBeenCalledTimes(1)
+    expect(r.setExportGeometry.mock.invocationCallOrder[0]).toBeLessThan(
+      r.exportJpeg.mock.invocationCallOrder[0],
+    )
+    expect(r.setGeometry).toHaveBeenCalled()
     vi.unstubAllGlobals()
   })
 
@@ -1185,6 +1192,50 @@ describe("FilterPreviewView", () => {
     expect(r.setGeometry.mock.calls.at(-1)[0]).toEqual({ rotation: 0, crop: null })
     await holdBtn.trigger("pointerup")
     expect(r.setGeometry.mock.calls.at(-1)[0]).toBe(held)
+    vi.unstubAllGlobals()
+  })
+
+  it("几何：适屏下载在导出帧应用完整几何，toBlob 后恢复预览帧", async () => {
+    stubLandscapeImage()
+    stubUrl() // triggerDownload 走 URL.createObjectURL/revokeObjectURL
+    stubBlobArrayBuffer()
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      cb(0); return 1
+    })
+    vi.stubGlobal("fetch", lutsAwareFetch())
+    const w = mount(FilterPreviewView)
+    await flushPromises()
+    const r = instances()[0]
+    await w.findAll('[data-test="side-tab"]')[1].trigger("click")
+    await w.get('[data-test="crop-toggle"]').trigger("click")
+    const overlay = w.findComponent({ name: "CropOverlay" })
+    overlay.vm.$emit("update:geometry", {
+      rotation: 0, crop: { x: 0.1, y: 0.1, w: 0.5, h: 0.5 },
+    })
+    await flushPromises()
+    r.setExportGeometry.mockClear()
+    r.setGeometry.mockClear()
+    r.exportJpeg.mockClear()
+
+    const dl = w.findAll("button").find((b) => b.text().includes("下载 JPEG"))!
+    await dl.trigger("click")
+    await flushPromises()
+
+    // 导出帧在 exportJpeg 之前进入，携带完整 crop
+    expect(r.setExportGeometry).toHaveBeenCalledTimes(1)
+    expect(r.setExportGeometry.mock.calls[0][0].crop).toEqual({
+      x: 0.1, y: 0.1, w: 0.5, h: 0.5,
+    })
+    expect(r.exportJpeg.mock.invocationCallOrder[0]).toBeGreaterThan(
+      r.setExportGeometry.mock.invocationCallOrder[0],
+    )
+    // 收尾恢复预览帧
+    expect(r.setGeometry).toHaveBeenCalledTimes(1)
+    expect(r.setGeometry.mock.calls[0][0].crop).toEqual({
+      x: 0.1, y: 0.1, w: 0.5, h: 0.5,
+    })
+    // triggerDownload 的 revokeObjectURL 在 setTimeout(0) 里，先让它在 stub 存活时跑完
+    await new Promise((resolve) => setTimeout(resolve, 0))
     vi.unstubAllGlobals()
   })
 })

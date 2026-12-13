@@ -204,11 +204,30 @@ describe("AdjustRenderer", () => {
     expect(gl.uniform2f).toHaveBeenCalledWith(oLoc, 0, 0)
   })
 
-  it("setGeometry uploads the affine coefficients from geometry.ts on the next render", () => {
+  it("setGeometry 预览态剥离 crop：uniform 只含旋转，canvas 保持完整画面尺寸", () => {
     const { r, gl } = makeRenderer()
     r.setImage({ width: 1000, height: 500 } as HTMLImageElement)
     const g: GeometryState = { rotation: 0, crop: { x: 0.2, y: 0.1, w: 0.5, h: 0.4 } }
     r.setGeometry(g)
+    r.render(0)
+    // 预览 uniform 是 toPreviewGeometry(g)（crop=null → 恒等），不是含 crop 的完整系数
+    const t = uvTransform({ rotation: 0, crop: null })
+    const mIdx = gl.getUniformLocation.mock.calls.findIndex((c) => c[1] === "u_uv_m")
+    const oIdx = gl.getUniformLocation.mock.calls.findIndex((c) => c[1] === "u_uv_o")
+    const mLoc = gl.getUniformLocation.mock.results[mIdx].value
+    const oLoc = gl.getUniformLocation.mock.results[oIdx].value
+    expect(gl.uniform4f).toHaveBeenLastCalledWith(mLoc, ...t.m)
+    expect(gl.uniform2f).toHaveBeenLastCalledWith(oLoc, ...t.o)
+    // 预览 backing 不被 crop 缩小
+    expect(canvas.width).toBe(1000)
+    expect(canvas.height).toBe(500)
+  })
+
+  it("setExportGeometry 导出态应用完整几何：uniform 含 crop，backing 钉到裁剪像素", () => {
+    const { r, gl } = makeRenderer()
+    r.setImage({ naturalWidth: 1000, naturalHeight: 500 } as HTMLImageElement)
+    const g: GeometryState = { rotation: 0, crop: { x: 0.2, y: 0.1, w: 0.5, h: 0.4 } }
+    r.setExportGeometry(g)
     r.render(0)
     const t = uvTransform(g)
     const mIdx = gl.getUniformLocation.mock.calls.findIndex((c) => c[1] === "u_uv_m")
@@ -217,43 +236,44 @@ describe("AdjustRenderer", () => {
     const oLoc = gl.getUniformLocation.mock.results[oIdx].value
     expect(gl.uniform4f).toHaveBeenLastCalledWith(mLoc, ...t.m)
     expect(gl.uniform2f).toHaveBeenLastCalledWith(oLoc, ...t.o)
-  })
-
-  it("resizes the canvas backing and viewport to cropped pixels and swaps axes on 90/270", () => {
-    const { r, gl } = makeRenderer()
-    r.setImage({ naturalWidth: 1000, naturalHeight: 500 } as HTMLImageElement)
-    expect(canvas.width).toBe(1000)
-    expect(canvas.height).toBe(500)
-
-    const g: GeometryState = { rotation: 0, crop: { x: 0.2, y: 0.1, w: 0.5, h: 0.4 } }
-    r.setGeometry(g)
     const expected = outputPixelSize(g, 1000, 500) // 500×200
     expect(canvas.width).toBe(expected.width)
     expect(canvas.height).toBe(expected.height)
     expect(gl.viewport.mock.calls.at(-1)).toEqual([0, 0, 500, 200])
 
-    r.setGeometry({ ...g, rotation: 90 })
-    expect(canvas.width).toBe(200)
+    // 导出后回到 setGeometry 预览态：backing 恢复完整画面、uniform 回恒等
+    r.setGeometry(g)
+    expect(canvas.width).toBe(1000)
     expect(canvas.height).toBe(500)
-    expect(gl.viewport.mock.calls.at(-1)).toEqual([0, 0, 200, 500])
+    r.render(0)
+    expect(gl.uniform4f).toHaveBeenLastCalledWith(mLoc, 1, 0, 0, 1)
+  })
 
-    // 回默认：canvas 恢复源尺寸
+  it("预览态旋转仍轴交换 backing，crop 不参与预览尺寸", () => {
+    const { r, gl } = makeRenderer()
+    r.setImage({ naturalWidth: 1000, naturalHeight: 500 } as HTMLImageElement)
+    r.setGeometry({ rotation: 90, crop: { x: 0.2, y: 0.1, w: 0.5, h: 0.4 } })
+    // 90° 预览：完整画面轴交换 500×1000，而非裁剪后的 200×500
+    expect(canvas.width).toBe(500)
+    expect(canvas.height).toBe(1000)
+    expect(gl.viewport.mock.calls.at(-1)).toEqual([0, 0, 500, 1000])
+
     r.setGeometry({ ...DEFAULT_GEOMETRY })
     expect(canvas.width).toBe(1000)
     expect(canvas.height).toBe(500)
     expect(gl.viewport.mock.calls.at(-1)).toEqual([0, 0, 1000, 500])
   })
 
-  it("setImage replays the active geometry so tier switches and export restore keep crop dimensions", () => {
+  it("setImage replays the active frame so tier switches keep the preview/export mode", () => {
     const { r, gl } = makeRenderer()
     r.setImage({ naturalWidth: 1000, naturalHeight: 500 } as HTMLImageElement)
-    const g: GeometryState = { rotation: 270, crop: { x: 0.2, y: 0.1, w: 0.5, h: 0.4 } }
-    r.setGeometry(g) // 200×500
-    // 模拟切档/导出恢复：重新 setImage 同源图，父类先把 canvas 重置为源尺寸，子类必须重放几何
+    // 预览态 270°：完整画面轴交换 500×1000
+    r.setGeometry({ rotation: 270, crop: { x: 0.2, y: 0.1, w: 0.5, h: 0.4 } })
+    // 模拟切档：重新 setImage 同源图，父类先把 canvas 重置为源尺寸，子类必须重放预览几何
     r.setImage({ naturalWidth: 1000, naturalHeight: 500 } as HTMLImageElement)
-    expect(canvas.width).toBe(200)
-    expect(canvas.height).toBe(500)
-    expect(gl.viewport.mock.calls.at(-1)).toEqual([0, 0, 200, 500])
+    expect(canvas.width).toBe(500)
+    expect(canvas.height).toBe(1000)
+    expect(gl.viewport.mock.calls.at(-1)).toEqual([0, 0, 500, 1000])
   })
 
   it("keeps source-sized canvas and identity uniforms when setGeometry is never called", () => {

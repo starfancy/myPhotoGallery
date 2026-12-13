@@ -30,6 +30,15 @@ export function isDefaultGeometry(g: GeometryState): boolean {
   return g.rotation === 0 && g.crop === null
 }
 
+/**
+ * 预览态几何：保留旋转、剥离裁剪。
+ * 预览画布始终显示完整画面（裁剪框是 DOM 选区 + 框外暗化），只有导出帧才应用 crop，
+ * 否则 shader 实时裁剪会让 DOM 选区与画面内容无法对齐。
+ */
+export function toPreviewGeometry(g: GeometryState): GeometryState {
+  return { rotation: g.rotation, crop: null }
+}
+
 /** 视觉顺时针 90°：0→90→180→270→0。 */
 export function rotateCw(rotation: Rotation): Rotation {
   return ((rotation + 90) % 360) as Rotation

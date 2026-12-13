@@ -20,6 +20,7 @@ import {
   DEFAULT_GEOMETRY,
   isDefaultGeometry,
   outputPixelSize,
+  toPreviewGeometry,
   uvTransform,
   type GeometryState,
 } from "./geometry"
@@ -54,10 +55,13 @@ export class AdjustRenderer extends LutRenderer {
   // ---- Phase 5：裁剪/旋转几何（独立于 u_params，走 u_uv_m/u_uv_o 两个 uniform）----
   private uUvM: WebGLUniformLocation | null
   private uUvO: WebGLUniformLocation | null
+  /** 完整几何（含 crop），DOM 选区状态的唯一来源；预览帧只取其旋转、导出帧才应用 crop。 */
   private geometry: GeometryState = {
     rotation: DEFAULT_GEOMETRY.rotation,
     crop: DEFAULT_GEOMETRY.crop,
   }
+  /** true=导出帧（完整几何、裁剪 backing）；false=预览帧（完整画面、仅旋转）。 */
+  private exportFrame = false
   private sourceWidth = 0
   private sourceHeight = 0
 
@@ -97,7 +101,8 @@ export class AdjustRenderer extends LutRenderer {
   }
 
   /**
-   * 更新裁剪/旋转几何并立即适配 canvas 输出尺寸。
+   * 更新几何并进入预览帧：canvas 始终显示完整画面（只应用旋转、剥离 crop），
+   * 裁剪框是 DOM 选区，crop 仅在 setExportGeometry 的导出帧生效。
    * crop 以旋转前源图归一化坐标表达；深拷贝切断与调用方数组的引用别名。
    */
   setGeometry(g: GeometryState): void {
@@ -105,12 +110,31 @@ export class AdjustRenderer extends LutRenderer {
       rotation: g.rotation,
       crop: g.crop ? { ...g.crop } : null,
     }
+    this.exportFrame = false
     this.applyCanvasGeometry()
   }
 
   /**
+   * 导出帧：应用完整几何（含 crop），canvas backing 钉到裁剪后像素尺寸。
+   * 调用方在 toBlob 后需再调 setGeometry 恢复预览帧。
+   */
+  setExportGeometry(g: GeometryState): void {
+    this.geometry = {
+      rotation: g.rotation,
+      crop: g.crop ? { ...g.crop } : null,
+    }
+    this.exportFrame = true
+    this.applyCanvasGeometry()
+  }
+
+  /** 当前帧实际生效的几何：预览剥离 crop，导出保持完整。 */
+  private activeGeometry(): GeometryState {
+    return this.exportFrame ? this.geometry : toPreviewGeometry(this.geometry)
+  }
+
+  /**
    * 覆写父类 setImage：父类上传纹理并把 canvas 钉到源尺寸后，
-   * 记录源像素尺寸并重放当前几何——切档/全尺寸导出恢复都经此路径，裁剪尺寸不丢失。
+   * 记录源像素尺寸并重放当前帧几何——切档/全尺寸导出恢复都经此路径，预览尺寸不丢失。
    */
   override setImage(img: HTMLImageElement): void {
     super.setImage(img)
@@ -119,10 +143,11 @@ export class AdjustRenderer extends LutRenderer {
     this.applyCanvasGeometry()
   }
 
-  /** 按当前几何把 canvas backing 与 viewport 钉到裁剪后像素尺寸；默认几何恢复源尺寸。 */
+  /** 按当前帧几何把 canvas backing 与 viewport 钉到对应像素尺寸；默认几何恢复源尺寸。 */
   private applyCanvasGeometry(): void {
     if (this.sourceWidth === 0 || this.sourceHeight === 0) return
-    if (isDefaultGeometry(this.geometry)) {
+    const g = this.activeGeometry()
+    if (isDefaultGeometry(g)) {
       if (this.canvas.width !== this.sourceWidth || this.canvas.height !== this.sourceHeight) {
         this.canvas.width = this.sourceWidth
         this.canvas.height = this.sourceHeight
@@ -130,11 +155,7 @@ export class AdjustRenderer extends LutRenderer {
       this.gl.viewport(0, 0, this.sourceWidth, this.sourceHeight)
       return
     }
-    const { width, height } = outputPixelSize(
-      this.geometry,
-      this.sourceWidth,
-      this.sourceHeight,
-    )
+    const { width, height } = outputPixelSize(g, this.sourceWidth, this.sourceHeight)
     if (this.canvas.width !== width || this.canvas.height !== height) {
       this.canvas.width = width
       this.canvas.height = height
@@ -228,7 +249,7 @@ export class AdjustRenderer extends LutRenderer {
     this.lastMix = mix
     const gl = this.gl
     gl.uniform1fv(this.uParams, this.params)
-    const uv = uvTransform(this.geometry)
+    const uv = uvTransform(this.activeGeometry())
     gl.uniform4f(this.uUvM, ...uv.m)
     gl.uniform2f(this.uUvO, ...uv.o)
     gl.activeTexture(gl.TEXTURE2)

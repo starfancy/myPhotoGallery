@@ -8,6 +8,7 @@ import {
   rotateCcw,
   rotateCw,
   sourceUvGl,
+  toPreviewGeometry,
   uvTransform,
   type CropRect,
   type GeometryState,
@@ -137,6 +138,35 @@ describe("uvTransform 系数表与 sourceUvGl 参考实现对拍", () => {
     expect(t.o).toEqual([1, 0])
     expect(sourceUvGl({ rotation: 90, crop: null }, 0, 0)).toEqual([1, 0])
     expect(sourceUvGl({ rotation: 90, crop: null }, 1, 1)).toEqual([0, 1])
+  })
+})
+
+describe("toPreviewGeometry 预览态只保留旋转、取景恒为完整画面", () => {
+  it("剥离 crop 但保留 rotation", () => {
+    const g: GeometryState = {
+      rotation: 90,
+      crop: { x: 0.2, y: 0.1, w: 0.5, h: 0.4 },
+    }
+    expect(toPreviewGeometry(g)).toEqual({ rotation: 90, crop: null })
+  })
+
+  it("默认几何与纯旋转几何幂等", () => {
+    expect(toPreviewGeometry(DEFAULT_GEOMETRY)).toEqual(DEFAULT_GEOMETRY)
+    const rot: GeometryState = { rotation: 270, crop: null }
+    expect(toPreviewGeometry(rot)).toEqual(rot)
+  })
+
+  it("预览几何的输出尺寸只随旋转轴交换，不被 crop 缩小", () => {
+    const g: GeometryState = {
+      rotation: 0,
+      crop: { x: 0.2, y: 0.1, w: 0.5, h: 0.4 },
+    }
+    expect(outputPixelSize(toPreviewGeometry(g), 1000, 500)).toEqual({
+      width: 1000, height: 500,
+    })
+    expect(outputPixelSize(toPreviewGeometry({ ...g, rotation: 90 }), 1000, 500)).toEqual({
+      width: 500, height: 1000,
+    })
   })
 })
 

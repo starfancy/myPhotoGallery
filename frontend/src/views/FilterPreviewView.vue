@@ -786,6 +786,8 @@ function resetLut(): void {
 async function onDownload() {
   if (!renderer) return
   try {
+    // 导出帧：应用完整几何（含 crop），backing 钉到裁剪后像素
+    renderer.setExportGeometry(geometry.value)
     renderer.render(currentMix)
     const blob = await renderer.exportJpeg()
     // 本地模式有源文件字节：把原 EXIF 搬回 canvas 导出（Orientation 已复位为 1）
@@ -799,6 +801,10 @@ async function onDownload() {
   } catch (err) {
     console.warn("download failed", err)
     window.alert("下载失败")
+  } finally {
+    // 恢复预览帧：完整画面 + 仅旋转，DOM 裁剪框继续作为选区叠加
+    renderer?.setGeometry(geometry.value)
+    renderer?.render(currentMix)
   }
 }
 
@@ -840,6 +846,8 @@ async function onDownloadOriginal() {
       }
     }
     if (cancelled) return
+    // 导出帧：完整几何（含 crop）应用到全尺寸源，backing 钉到裁剪后像素
+    renderer.setExportGeometry(geometry.value)
     renderer.render(currentMix)
     const outBlob = await renderer.exportJpeg(0.95)
     if (cancelled) return
@@ -856,11 +864,15 @@ async function onDownloadOriginal() {
     // 卸载后挂起回调落到 catch（渲染器已置空）：不再弹伪造的失败提示
     if (!cancelled) window.alert("原尺寸下载失败")
   } finally {
-    // 适屏档临时换过纹理：恢复 1600 缩略图预览。放在 finally 保证渲染/exportJpeg
-    // 抛错时也恢复，否则 canvas 会停在全尺寸源上而 UI 仍显示适屏；
-    // 100% 档必须保留全尺寸纹理，卸载后渲染器已置空，均跳过
-    if (!cancelled && renderer && previewTier.value === "fit" && lastImg) {
-      renderer.setImage(lastImg)
+    // 先退出导出帧（exportFrame=false），再恢复纹理：否则 setImage 重放会按完整几何
+    // 把预览 canvas 钉成裁剪尺寸。放在 finally 保证 exportJpeg 抛错时也恢复，
+    // 否则 canvas 会停在全尺寸源/裁剪 backing 上而 UI 仍显示适屏
+    if (!cancelled && renderer) {
+      renderer.setGeometry(geometry.value)
+      // 适屏档临时换过纹理：恢复 1600 缩略图；100% 档保留全尺寸纹理
+      if (previewTier.value === "fit" && lastImg) {
+        renderer.setImage(lastImg)
+      }
       renderer.render(currentMix)
     }
     downloadingOriginal.value = false

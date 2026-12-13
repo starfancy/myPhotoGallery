@@ -90,29 +90,23 @@ const boxStyle = computed(() => {
   }
 })
 
+// 九宫格线与手柄都是 .crop-box 的绝对定位子元素，CSS 百分比相对 crop-box 解析，
+// 因此必须给框内局部坐标（0..1），不能用 displayRect 的 overlay 绝对坐标——
+// 否则裁剪框缩小/移动后百分比被二次解析，子元素错位并溢出框体。
 function vlineStyle(i: number): Record<string, string> {
-  const r = displayRect(props.geometry)
-  return {
-    left: `${(r.x + (r.w * i) / 3) * 100}%`,
-    top: `${r.y * 100}%`,
-    height: `${r.h * 100}%`,
-  }
+  return { left: `${(i / 3) * 100}%`, top: "0%", height: "100%" }
 }
 
 function hlineStyle(i: number): Record<string, string> {
-  const r = displayRect(props.geometry)
-  return {
-    top: `${(r.y + (r.h * i) / 3) * 100}%`,
-    left: `${r.x * 100}%`,
-    width: `${r.w * 100}%`,
-  }
+  return { top: `${(i / 3) * 100}%`, left: "0%", width: "100%" }
 }
 
 function handleStyle(h: HandleDef): Record<string, string> {
-  const r = displayRect(props.geometry)
-  const left = r.x + (h.hx === -1 ? 0 : h.hx === 1 ? r.w : r.w / 2)
-  const top = r.y + (h.hy === -1 ? 0 : h.hy === 1 ? r.h : r.h / 2)
-  return { left: `${left * 100}%`, top: `${top * 100}%` }
+  // hx/hy ∈ {-1,0,1} → 局部 0% / 50% / 100%
+  return {
+    left: `${((h.hx + 1) / 2) * 100}%`,
+    top: `${((h.hy + 1) / 2) * 100}%`,
+  }
 }
 
 const clamp01 = (v: number): number => Math.min(1, Math.max(0, v))
@@ -230,8 +224,9 @@ function onPointerUp(): void {
 <style scoped>
 .crop-overlay {
   position: absolute; inset: 0;
-  /* 框外半透明遮罩：裁剪框本身不继承暗化 */
-  background: rgba(0, 0, 0, 0.35);
+  /* 遮罩交给 .crop-box 的扩散 box-shadow：框内保持画面全透明、框外统一暗化，
+     框移动时遮罩自然跟随，无需四块独立遮罩元素 */
+  background: transparent;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
@@ -248,7 +243,8 @@ function onPointerUp(): void {
 .crop-box {
   position: absolute;
   border: 1px dashed #fff;
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6);
+  /* 超大扩散半径铺满整个 overlay：框外 35% 暗化，框内不受影响 */
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.35);
   cursor: move;
 }
 .crop-vline {
