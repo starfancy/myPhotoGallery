@@ -295,7 +295,7 @@ myphoto tag gc --include-named # 连已命名但变孤儿的簇也删
 ```
 GET  /api/tags/stats                     # 标签分布统计（概览页用）
 GET  /api/tags/clusters                  # 人物簇列表（带照片数）
-GET  /api/tags/clusters/{cid}/images     # 某簇下的照片（按年/月分组）
+GET  /api/tags/clusters/{cid}/images     # 某簇下的照片（按年/月分组；limit/offset 分页，与文件夹浏览同款，total 为簇内总数）
 PUT  /api/tags/clusters/{cid}            # 重命名
 POST /api/tags/relabel                   # 基于新提示词重算标签（管理员）
 ```

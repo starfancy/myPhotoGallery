@@ -5,6 +5,7 @@ import { createMemoryHistory, createRouter } from "vue-router"
 import { createPinia, setActivePinia } from "pinia"
 import PersonClusterView from "../views/PersonClusterView.vue"
 import JustifiedGrid from "../components/JustifiedGrid.vue"
+import PaginationBar from "../components/PaginationBar.vue"
 import { useAuthStore } from "../stores/auth"
 
 /** 捕获 IntersectionObserver 回调，测试里手动模拟哨兵进入视口。 */
@@ -69,13 +70,25 @@ const LightboxStub = defineComponent({
 })
 
 async function mountView(opts: { preserveStorage?: boolean } = {}) {
+  // 模拟服务端删除态：DELETE 落库后，后续 images 响应不再包含被删图片，
+  // 配合视图的「删除后重拉当前页」逻辑（与图库 reloadAfterChange 同款）
+  const deletedIds = new Set<number>()
   const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const u = String(input)
     const method = init?.method ?? "GET"
     if (method === "DELETE" && u.includes("/api/images/")) {
+      const id = Number(u.split("/api/images/")[1])
+      if (Number.isInteger(id)) deletedIds.add(id)
       return new Response(null, { status: 204 })
     }
-    if (u.includes("/api/tags/clusters/P001/images")) return json(GROUP_RESPONSE)
+    if (u.includes("/api/tags/clusters/P001/images")) {
+      return json({
+        total: Math.max(0, GROUP_RESPONSE.total - deletedIds.size),
+        groups: GROUP_RESPONSE.groups
+          .map((g) => ({ ...g, images: g.images.filter((im) => !deletedIds.has(im.id)) }))
+          .filter((g) => g.images.length > 0),
+      })
+    }
     if (u.includes("/api/tags/clusters")) return json(CLUSTERS)
     return json({ error: { code: "not_found", message: "x" } }, 404)
   })
@@ -172,7 +185,7 @@ describe("PersonClusterView", () => {
     return w.findComponent(LightboxStub)
   }
 
-  it("点缩略图开灯箱：items 为全簇拍平列表、startId 为所点图片", async () => {
+  it("点缩略图开灯箱：items 为当前页分组拍平列表、startId 为所点图片", async () => {
     const { w } = await mountView()
     const lb = await openFirstCellLightbox(w)
     expect(lb.exists()).toBe(true)
@@ -202,7 +215,7 @@ describe("PersonClusterView", () => {
     expect(router.currentRoute.value.path).toBe("/galleries/7/r/9")
   })
 
-  it("网格菜单删除：确认后调 DELETE、本地摘除图片并重拉簇列表", async () => {
+  it("网格菜单删除：确认后调 DELETE、重拉当前页与簇列表", async () => {
     vi.spyOn(window, "confirm").mockReturnValue(true)
     const { w, fetchFn } = await mountView()
     const menuBtn = w.findAll(".lb-cell-menu-btn")[0]
@@ -270,11 +283,81 @@ describe("PersonClusterView", () => {
     expect(w.text()).not.toContain("剩余")
   })
 
-  it("灯箱 deleted 事件：摘除图片并关闭灯箱", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true)
-    const { w } = await mountView()
+  it("簇照片分页：超页显示 PaginationBar，翻页带 limit/offset 并滚顶，切簇重置页码", async () => {
+    const mkImg = (id: number) => ({ ...IMG_11, id, sha1: `s${id}`, filename: `${id}.jpg` })
+    const page1Imgs = Array.from({ length: 200 }, (_, i) => mkImg(1000 + i))
+    const twoClusters = [
+      { cluster_id: "P001", display_name: null, sample_face_id: null, image_count: 201 },
+      { cluster_id: "P002", display_name: null, sample_face_id: null, image_count: 1 },
+    ]
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      const u = String(input)
+      if (u.includes("/images")) {
+        if (u.includes("P002")) {
+          return json({ total: 1, groups: [{ year: 2024, month: 1, images: [mkImg(9)] }] })
+        }
+        return json(u.includes("offset=200")
+          ? { total: 201, groups: [{ year: 2025, month: 12, images: [mkImg(2000)] }] }
+          : { total: 201, groups: [{ year: 2026, month: 1, images: page1Imgs }] })
+      }
+      if (u.includes("/api/tags/clusters")) return json(twoClusters)
+      return json({ error: { code: "not_found", message: "x" } }, 404)
+    })
+    vi.stubGlobal("fetch", fetchFn)
+    setActivePinia(createPinia())
+    useAuthStore().$patch({
+      user: { id: 1, username: "u", role: "admin", access_scope: "lan_only" },
+    })
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: "/people", component: { template: "<div/>" } }],
+    })
+    await router.push("/people")
+    localStorage.clear()
+    const w = mount(PersonClusterView, {
+      global: { plugins: [router], stubs: { ImageLightbox: LightboxStub } },
+    })
+    await flushPromises()
+    await flushPromises()
+
+    // 201 张 → 共 2 页，首屏落在第 1 页，请求参数与图库同款 limit=200&offset=0
+    let bar = w.findComponent(PaginationBar)
+    expect(bar.exists()).toBe(true)
+    expect(bar.props("page")).toBe(1)
+    expect(bar.props("totalPages")).toBe(2)
+    const imageCalls = () =>
+      fetchFn.mock.calls.map(([u]) => String(u)).filter((u) => u.includes("/images"))
+    expect(imageCalls()[0]).toContain("limit=200")
+    expect(imageCalls()[0]).toContain("offset=0")
+
+    // 下一页：offset=200 请求、页码切换、滚回页面顶部
+    const scrollSpy = vi.fn()
+    vi.stubGlobal("scrollTo", scrollSpy)
+    const nextBtn = w.get("nav[aria-label='分页']").findAll("button").at(-1)!
+    await nextBtn.trigger("click")
+    await flushPromises()
+    expect(imageCalls().some((u) => u.includes("offset=200"))).toBe(true)
+    bar = w.findComponent(PaginationBar)
+    expect(bar.props("page")).toBe(2)
+    expect(scrollSpy).toHaveBeenCalledWith({ top: 0 })
+    expect(w.text()).toContain("2025年12月")
+
+    // 切到 P002（仅 1 张）：页码重置为 1、offset=0，单页时分页条消失
+    const p002Btn = w.findAll("aside button").find((b) => b.text().includes("P002"))!
+    await p002Btn.trigger("click")
+    await flushPromises()
+    const lastCall = imageCalls().at(-1)!
+    expect(lastCall).toContain("P002")
+    expect(lastCall).toContain("offset=0")
+    expect(w.findComponent(PaginationBar).exists()).toBe(false)
+  })
+
+  it("灯箱 deleted 事件：重拉当前页并关闭灯箱", async () => {
+    const { w, fetchFn } = await mountView()
     let lb = await openFirstCellLightbox(w)
     expect(lb.exists()).toBe(true)
+    // 真实灯箱先调 DELETE 接口、成功后才发 deleted 事件（见 ImageLightbox.onDelete）
+    await fetchFn("/api/images/11", { method: "DELETE" })
     lb.vm.$emit("deleted", 11)
     await flushPromises()
     lb = w.findComponent(LightboxStub)

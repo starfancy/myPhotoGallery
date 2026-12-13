@@ -6,8 +6,9 @@ import { useRouter } from "vue-router"
 import AppHeader from "../components/AppHeader.vue"
 import JustifiedGrid from "../components/JustifiedGrid.vue"
 import ImageLightbox from "../components/ImageLightbox.vue"
+import PaginationBar from "../components/PaginationBar.vue"
 import { apiDelete, apiGet, apiPut, HttpError } from "../api"
-import type { ImageRow } from "../stores/browse"
+import { PAGE_SIZE, type ImageRow } from "../stores/browse"
 import { galleryRoute, locationText } from "../utils/crossGallery"
 
 interface Cluster {
@@ -80,18 +81,59 @@ function clusterLabel(c: Cluster) {
   return c.display_name || c.cluster_id
 }
 
+/** 当前页码（1 起）与簇内照片总数；分页方式与图库文件夹浏览完全一致。 */
+const page = ref(1)
+const total = ref(0)
+const totalPages = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
+
 async function selectCluster(cid: string) {
   selectedId.value = cid
   expandToInclude(cid)
+  page.value = 1
+  await fetchPage(1)
+}
+
+/** 单页请求：limit/offset 参数与图库文件夹浏览同款（PAGE_SIZE 共用常量）。 */
+async function requestPage(cid: string, p: number) {
+  const params = new URLSearchParams({
+    limit: String(PAGE_SIZE),
+    offset: String((p - 1) * PAGE_SIZE),
+  })
+  return apiGet<{ groups: Group[]; total: number }>(
+    `/api/tags/clusters/${cid}/images?${params}`,
+  )
+}
+
+/**
+ * 拉取并渲染某一页。末页仅剩的照片被删空时请求页会变空，
+ * 此时自动回退到上一页（同 BrowseView.renderPage）。
+ */
+async function fetchPage(p: number) {
+  if (!selectedId.value) return
   loading.value = true
   try {
-    const r = await apiGet<{ groups: Group[]; total: number }>(
-      `/api/tags/clusters/${cid}/images`,
-    )
+    const r = await requestPage(selectedId.value, p)
+    if (r.groups.length === 0 && p > 1) {
+      const prev = p - 1
+      const r2 = await requestPage(selectedId.value, prev)
+      page.value = prev
+      groups.value = r2.groups
+      total.value = r2.total
+      return
+    }
+    page.value = p
     groups.value = r.groups
+    total.value = r.total
   } finally {
     loading.value = false
   }
+}
+
+/** 翻页：与图库一致，新页渲染后回到页面顶部。 */
+async function changePage(p: number) {
+  if (p === page.value || p < 1 || p > totalPages.value) return
+  await fetchPage(p)
+  window.scrollTo({ top: 0 })
 }
 
 function startRename() {
@@ -114,7 +156,7 @@ function groupTitle(g: Group) {
   return `${g.year}年${g.month}月`
 }
 
-/** 全簇图片按分组顺序拍平：灯箱以此作为完整图片集，翻页可跨年/月组。 */
+/** 当前页图片按分组顺序拍平：灯箱以此作为图片集（与图库一致，仅当前页内可翻页）。 */
 const flatImages = computed(() => groups.value.flatMap((g) => g.images))
 
 /** 灯箱当前起点图片 id；null = 关闭。状态刻意不进 URL（人物页无图片路由）。 */
@@ -145,16 +187,19 @@ async function onGridMenuAction(id: number, action: "delete") {
   await onImageDeleted(id)
 }
 
-/** 删除成功统一收尾：本地摘除、关灯箱、刷新左栏簇计数；当前簇被删空则切走。 */
-async function onImageDeleted(id: number) {
-  groups.value = groups.value
-    .map((g) => ({ ...g, images: g.images.filter((it) => it.id !== id) }))
-    .filter((g) => g.images.length > 0)
+/** 删除成功统一收尾：关灯箱、重拉当前页与左栏簇计数；当前簇被删空则切走。 */
+async function onImageDeleted(_id: number) {
   lightboxId.value = null
+  // 与图库 reloadAfterChange 一致：删除会让后续页 offset 漂移，不做本地摘除，
+  // 直接重拉当前页；末页仅剩的照片被删空时 fetchPage 内部自动回退上一页
+  await fetchPage(page.value)
   await loadClusters()
   if (!clusters.value.some((c) => c.cluster_id === selectedId.value)) {
     if (clusters.value.length) await selectCluster(clusters.value[0].cluster_id)
-    else groups.value = []
+    else {
+      groups.value = []
+      total.value = 0
+    }
   }
 }
 
@@ -305,16 +350,21 @@ onUnmounted(() => sentinelObserver?.disconnect())
 
           <div v-if="loading" class="text-sm text-ink-2" role="status">加载中...</div>
           <div v-else-if="groups.length === 0" class="text-sm text-ink-2">该簇暂无照片</div>
-          <div v-for="g in groups" :key="`${g.year}-${g.month}`" class="mb-4">
-            <h3 class="mb-1.5 text-xs font-medium text-ink-2">{{ groupTitle(g) }}</h3>
-            <JustifiedGrid
-              :items="g.images"
-              :show-filename="showFilenames"
-              :badge-for="showLocation ? locationText : undefined"
-              @open="openLightbox"
-              @menu-action="onGridMenuAction"
-            />
-          </div>
+          <template v-else>
+            <div v-for="g in groups" :key="`${g.year}-${g.month}`" class="mb-4">
+              <h3 class="mb-1.5 text-xs font-medium text-ink-2">{{ groupTitle(g) }}</h3>
+              <JustifiedGrid
+                :items="g.images"
+                :show-filename="showFilenames"
+                :badge-for="showLocation ? locationText : undefined"
+                @open="openLightbox"
+                @menu-action="onGridMenuAction"
+              />
+            </div>
+            <!-- 与图库文件夹浏览同款分页条：超过一页才出现 -->
+            <PaginationBar v-if="totalPages > 1" :page="page"
+                           :total-pages="totalPages" @change="changePage" />
+          </template>
         </section>
       </div>
     </main>

@@ -156,12 +156,15 @@ async def cluster_images(
     request: Request,
     response: Response,
     limit: int = Query(200, ge=1, le=500),
+    offset: int = Query(0, ge=0),
     _user: User = Depends(access_scope_guard),
 ):
     """某簇下的照片（去重 image_id），按年/月分组。
 
     返回 { groups: [{year, month, images: [...]}], total: n }
     taken_at 缺失的归入 year=0 month=0 的"未知日期"组（§8.7）。
+    分页与图库文件夹浏览一致：limit/offset 作用于按 taken_at desc 排序的
+    去重图片全集，分组只在当前页内进行；total 始终为簇内照片总数，不受分页影响。
     """
     _no_store(response)
     sm = request.app.state.sessionmaker
@@ -182,6 +185,7 @@ async def cluster_images(
             .join(Gallery, Gallery.id == GalleryRoot.gallery_id)
             .where(Image.id.in_(image_ids))
             .order_by(Image.taken_at.desc().nullslast(), Image.id.desc())
+            .offset(offset)
             .limit(limit)
         )).all()
 

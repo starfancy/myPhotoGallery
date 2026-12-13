@@ -137,6 +137,27 @@ def test_cluster_images_groups_by_year_month(client):
     assert jan["images"][0]["filename"] == "a.jpg"
 
 
+def test_cluster_images_pagination_limit_offset(client):
+    """与图库文件夹浏览同款 limit/offset 分页：total 为全集大小，页内只含切片。"""
+    c, _gid, _rid = client
+    # 第 1 页（limit=1）：taken_at desc 排序，有日期的 a.jpg 在前
+    body = c.get("/api/tags/clusters/P001/images?limit=1").json()
+    assert body["total"] == 2
+    first = [im["filename"] for g in body["groups"] for im in g["images"]]
+    assert first == ["a.jpg"]
+
+    # 第 2 页（offset=1）：nullslast，无 EXIF 日期的 b.jpg 在最后
+    body = c.get("/api/tags/clusters/P001/images?limit=1&offset=1").json()
+    assert body["total"] == 2
+    second = [im["filename"] for g in body["groups"] for im in g["images"]]
+    assert second == ["b.jpg"]
+
+
+def test_cluster_images_rejects_negative_offset(client):
+    c, *_ = client
+    assert c.get("/api/tags/clusters/P001/images?offset=-1").status_code == 422
+
+
 def test_rename_cluster(client):
     c, _gid, _rid = client
     r = c.put("/api/tags/clusters/P001", json={"display_name": "张三"})
