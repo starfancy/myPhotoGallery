@@ -216,11 +216,48 @@ describe("AdjustRenderer", () => {
       expect(c[8]).toBeNull()
     }
 
-    // 收尾恢复默认帧缓冲、主 program 与 canvas 尺寸视口
-    expect(gl.bindFramebuffer.mock.calls.at(-1)).toEqual([gl.FRAMEBUFFER, null])
+    // 水平 pass (1/bw,0)、垂直 pass (0,1/bh)，防维度笔误（2 的幂分数可精确比较）
+    expect(gl.uniform2f).toHaveBeenNthCalledWith(1, expect.anything(), 1 / 512, 0)
+    expect(gl.uniform2f).toHaveBeenNthCalledWith(2, expect.anything(), 0, 1 / 256)
+    expect(gl.uniform2f).toHaveBeenCalledTimes(2)
+
+    // 收尾恢复默认帧缓冲（finally 后还有 unit2 恢复调用，用包含断言而非 at(-1)）、
+    // 主 program 与 canvas 尺寸视口
+    expect(gl.bindFramebuffer.mock.calls).toContainEqual([gl.FRAMEBUFFER, null])
     const mainProg = gl.createProgram.mock.results[0].value
     expect(gl.useProgram.mock.calls.at(-1)[0]).toBe(mainProg)
     expect(gl.viewport.mock.calls.at(-1)).toEqual([0, 0, 1000, 500])
+
+    // finally 恢复 unit2 的 curveTex 绑定，消除辅助 pass 对曲线纹理单元的污染
+    const curveTex = gl.createTexture.mock.results[0].value
+    expect(gl.activeTexture.mock.calls.at(-1)[0]).toBe(gl.TEXTURE2)
+    expect(gl.bindTexture.mock.calls.at(-1)).toEqual([gl.TEXTURE_2D, curveTex])
+  })
+
+  it("recomputes in place when a second image has different dimensions, keeping one FBO", () => {
+    const { r, gl } = makeRenderer()
+    r.setImage({ width: 1000, height: 500 } as HTMLImageElement)
+    r.precomputeClarity({ naturalWidth: 1000, naturalHeight: 500 } as HTMLImageElement)
+    r.setImage({ width: 3000, height: 4000 } as HTMLImageElement)
+    r.precomputeClarity({ naturalWidth: 3000, naturalHeight: 4000 } as HTMLImageElement)
+
+    // 第二次按竖图宽高比重定义两张 384×512 映射纹理
+    const portraitMaps = gl.texImage2D.mock.calls.filter((c) => c[3] === 384 && c[4] === 512)
+    expect(portraitMaps).toHaveLength(2)
+    // 两遍预计算各 3 次 aux draw
+    expect(gl.drawArrays).toHaveBeenCalledTimes(6)
+    // 资源惰性创建只发生一次：1 FBO、3 program（主+luma+blur）
+    expect(gl.createFramebuffer).toHaveBeenCalledTimes(1)
+    expect(gl.createProgram).toHaveBeenCalledTimes(3)
+    expect(gl.checkFramebufferStatus).toHaveBeenCalledTimes(6)
+
+    // 状态保持 ready：render 仍开闸并绑 unit3
+    const clarityTex = gl.framebufferTexture2D.mock.calls.at(-1)![3]
+    r.render(0)
+    expect(gl.bindTexture).toHaveBeenCalledWith(gl.TEXTURE_2D, clarityTex)
+    const idx = gl.getUniformLocation.mock.calls.findIndex((c) => c[1] === "u_clarity_enabled")
+    const enabledLoc = gl.getUniformLocation.mock.results[idx].value
+    expect(gl.uniform1f).toHaveBeenCalledWith(enabledLoc, 1)
   })
 
   it("long edge is 512 for both landscape and portrait sources", () => {
@@ -289,6 +326,23 @@ describe("AdjustRenderer", () => {
     expect(() => r.precomputeClarity({ naturalWidth: 8, naturalHeight: 8 } as HTMLImageElement)).not.toThrow()
     expect(warn).toHaveBeenCalledTimes(1)
     expect(gl.framebufferTexture2D).not.toHaveBeenCalled()
+    warn.mockRestore()
+  })
+
+  it("degrades when precomputeClarity is called before setImage", () => {
+    const { r, gl } = makeRenderer()
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    expect(() => r.precomputeClarity({ naturalWidth: 8, naturalHeight: 8 } as HTMLImageElement)).not.toThrow()
+    expect(warn).toHaveBeenCalledTimes(1)
+    r.render(0)
+    const idx = gl.getUniformLocation.mock.calls.findIndex((c) => c[1] === "u_clarity_enabled")
+    const enabledLoc = gl.getUniformLocation.mock.results[idx].value
+    const enabledValues = gl.uniform1f.mock.calls.filter((c) => c[0] === enabledLoc).map((c) => c[1])
+    expect(enabledValues.every((v) => v === 0)).toBe(true)
+    expect(gl.activeTexture.mock.calls.some((c) => c[0] === gl.TEXTURE3)).toBe(false)
+    // 第二次调用永久短路，不重复 warn
+    r.precomputeClarity({ naturalWidth: 8, naturalHeight: 8 } as HTMLImageElement)
+    expect(warn).toHaveBeenCalledTimes(1)
     warn.mockRestore()
   })
 

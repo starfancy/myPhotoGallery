@@ -101,6 +101,9 @@ export class AdjustRenderer extends LutRenderer {
   precomputeClarity(img: HTMLImageElement): void {
     if (this.clarityState === "failed") return
     try {
+      // 前置契约：Pass 1 采样父类 unit0 原图纹理；缺失时走下方 catch 降级通道，
+      // 不能静默以 ready+黑图收尾（此时尚无半成品资源，teardown 的 null 守卫安全）
+      if (!this.imgTex) throw new Error("precomputeClarity requires setImage(img) first")
       this.ensureClarityResources()
       const gl = this.gl
       const srcW = img.naturalWidth || img.width
@@ -149,6 +152,9 @@ export class AdjustRenderer extends LutRenderer {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null)
       gl.useProgram(this.prog)
       gl.viewport(0, 0, this.canvas.width, this.canvas.height)
+      // 辅助纹理在默认单元上 bindTexture 会顶替 unit2 的 curveTex 绑定，显式恢复
+      gl.activeTexture(gl.TEXTURE2)
+      gl.bindTexture(gl.TEXTURE_2D, this.curveTex)
     }
   }
 
