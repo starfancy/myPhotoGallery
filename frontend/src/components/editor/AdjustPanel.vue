@@ -115,7 +115,8 @@ function formatValue(v: number): string {
   display: grid; grid-template-columns: 66px 1fr 34px;
   align-items: center; gap: 6px;
 }
-.adjust-label { color: #ddd; }
+/* 名称字号相对面板基准 13px 调小约 20%（10.4 取整 11，兼顾中文可读性） */
+.adjust-label { color: #ddd; font-size: 11px; }
 .adjust-value { text-align: right; color: #999; font-variant-numeric: tabular-nums; }
 input[type="range"] { width: 100%; }
 </style>

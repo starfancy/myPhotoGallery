@@ -68,6 +68,21 @@ describe("CurveEditor", () => {
     expect(w.emitted("commit")).toHaveLength(1)
   })
 
+  it("double-clicking a control point deletes that single point", async () => {
+    const w = mountEditor()
+    stubRect(w)
+    await w.get("svg").trigger("pointerdown", { clientX: 50, clientY: 50 })
+    await syncCurves(w)
+    expect(w.findAll("[data-test='curve-point']")).toHaveLength(3)
+    // 双击中间点：只删该点，曲线回到两个端点
+    await w.findAll("[data-test='curve-point']")[1].trigger("dblclick")
+    await syncCurves(w)
+    const updated = w.emitted("update:curves")!.at(-1)![0] as CurveSet
+    expect(updated.master).toHaveLength(2)
+    expect(w.findAll("[data-test='curve-point']")).toHaveLength(2)
+    expect(w.emitted("commit")).toBeTruthy()
+  })
+
   it("double click and context menu delete an interior point; endpoints are protected", async () => {
     const w = mountEditor()
     stubRect(w)
