@@ -137,8 +137,13 @@ class Denoiser:
     def denoise(self, source: str, is_raw: bool, req: DenoiseRequest) -> DenoiseResult:
         if req.strategy not in VALID_STRATEGIES:
             raise StrategyUnavailable(self.unavailable_reason(req.strategy) or "bad strategy")
-        if req.strategy == "nafnet" and not self.nafnet_available():
-            raise StrategyUnavailable(self.unavailable_reason("nafnet"))
+        # spec §6.2：NAFNet 推理在本阶段尚未实现，无论模型文件是否存在都于入口
+        # 无条件抛错（文件存在时 unavailable_reason 返回 None，走兜底文案）。
+        # nafnet_available()/文件门控保持原样，后续期接入推理时翻转本守卫即可。
+        if req.strategy == "nafnet":
+            raise StrategyUnavailable(
+                self.unavailable_reason("nafnet") or "NAFNet 推理尚未实现"
+            )
 
         strength_q = quantize_strength(req.strength)
         try:
@@ -150,8 +155,8 @@ class Denoiser:
         if req.size == PREVIEW_LONG_EDGE:
             image.thumbnail((PREVIEW_LONG_EDGE, PREVIEW_LONG_EDGE), PILImage.Resampling.LANCZOS)
 
-        if strength_q <= 0.0 or req.strategy == "nafnet":
-            # nafnet 分支本期不可达（前面已抛）；保留 applied=False 语义给未来
+        if strength_q <= 0.0:
+            # NAFNet 在本阶段已于入口无条件抛错，此处仅保留 strength=0 的 no-op 短路
             return DenoiseResult(image, False, req.strategy, strength_q, rel_noise)
 
         img01 = np.asarray(image.convert("RGB"), dtype=np.float32) / 255.0

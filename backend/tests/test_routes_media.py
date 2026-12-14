@@ -522,6 +522,24 @@ def test_denoise_nafnet_unavailable_409(env):
     assert r.json()["error"]["code"] == "strategy_unavailable"
 
 
+def test_denoise_nafnet_stub_present_still_409(env):
+    # 占位 ONNX 存在时路由文件门控放行：引擎入口的无条件抛错必须经路由转译为
+    # 409 strategy_unavailable，而不是 200 no-op（否则毒化 nafnet 缓存文件名）。
+    c, iid, _ = env
+    denoiser = c.app.state.denoiser
+    stub = denoiser.models_dir / "denoise" / "nafnet-sidd-w32.onnx"
+    stub.parent.mkdir(parents=True, exist_ok=True)
+    stub.write_bytes(b"stub")
+    assert denoiser.nafnet_available() is True
+
+    r = c.get(
+        f"/api/image/{iid}/denoise",
+        params={"strategy": "nafnet", "strength": 0.5, "size": 1600},
+    )
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "strategy_unavailable"
+
+
 def test_denoise_unknown_image_404(env):
     c, *_ = env
     r = c.get("/api/image/999999/denoise")

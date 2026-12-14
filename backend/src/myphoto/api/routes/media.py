@@ -15,6 +15,7 @@ from myphoto.imaging.decode import ImageDecodeError
 from myphoto.imaging.thumbnails import ALLOWED_SIZES, ThumbnailError
 from myphoto.services.denoiser import (
     DenoiseRequest,
+    StrategyUnavailable,
     quantize_strength,
     strength_tag,
 )
@@ -237,10 +238,13 @@ async def denoise_image(
     gen = request.app.state.thumbnails
     try:
         # ensure_denoise 不转译引擎异常：ImageDecodeError 会原样穿过 to_thread，
-        # 与 ThumbnailError 一并在此映射为 500
+        # 与 ThumbnailError 一并在此映射为 500；StrategyUnavailable（如本阶段
+        # 被引擎无条件拒绝的 NAFNet，模型占位文件存在时于此变得可达）映射为 409。
         out, result = await gen.ensure_denoise(
             img.sha1, str(src), bool(img.is_raw), req, denoiser, quality,
         )
+    except StrategyUnavailable as exc:
+        raise AppError("strategy_unavailable", 409, str(exc)) from exc
     except (ThumbnailError, ImageDecodeError) as exc:
         raise AppError(
             "internal_error", 500, f"denoise failed: {exc}",

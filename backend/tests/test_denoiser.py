@@ -134,3 +134,16 @@ def test_denoiser_nafnet_request_raises_when_unavailable(tmp_path):
     d = Denoiser(tmp_path / "models")           # 无 ONNX
     with pytest.raises(StrategyUnavailable):
         d.denoise("x.jpg", False, DenoiseRequest("nafnet", 0.5, 1600))
+
+
+def test_denoiser_nafnet_raises_even_when_model_file_present(tmp_path):
+    # spec §6.2：NAFNet 推理在 v1 未实现，即使占位 ONNX 存在（导出脚本恰好生成
+    # 该路径）也必须在引擎入口无条件抛 StrategyUnavailable，不得静默回退 no-op。
+    models = tmp_path / "models"
+    onnx = models / "denoise" / "nafnet-sidd-w32.onnx"
+    onnx.parent.mkdir(parents=True)
+    onnx.write_bytes(b"stub")
+    d = Denoiser(models)
+    assert d.nafnet_available() is True          # 文件门控保持只查存在性
+    with pytest.raises(StrategyUnavailable):
+        d.denoise("x.jpg", False, DenoiseRequest("nafnet", 0.5, 1600))
