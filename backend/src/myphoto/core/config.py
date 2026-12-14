@@ -56,6 +56,10 @@ class AppConfig:
     tagging_models_dir: str        # 模型目录；相对路径相对 config.toml 所在目录解析
     tagging_scan_on_import: bool    # 扫描时对新变图片同步打标（设计 §3.1；不变文件不受影响）
     tagging_device: str             # "auto" | "cpu" | "cuda"；非法值回退 auto
+    # [denoise] section（图像降噪，编辑器单图按需）
+    denoise_enabled: bool                       # 总开关；默认开启，chroma-split 仅依赖 cv2
+    denoise_relnoise_hint_threshold: float      # relNoise 低于该值时前端提示“噪声很低”
+    denoise_nafnet_device: str                  # "auto" | "cpu" | "cuda"；非法值回退 auto（NAFNet 预留）
 
 
 _DEFAULT_TEMPLATE = """\
@@ -101,6 +105,12 @@ retention_days = 180
 # scan_on_import = true
 # models_dir = "backend/models"
 # device = "auto"        # auto | cpu | cuda；cuda 需安装 onnxruntime-gpu
+
+[denoise]
+# 图像降噪（编辑器单图按需）。chroma-split 仅依赖 cv2，默认开启。
+# enabled = false 时 /denoise 端点返回 409、前端隐藏入口。
+# relnoise_hint_threshold：relNoise 低于该值时前端提示"噪声很低"（不硬阻断）。
+# nafnet_device = "auto"   # 预留：后续 NAFNet 深度平滑的 auto|cpu|cuda
 """
 
 
@@ -188,6 +198,24 @@ def load_or_init(path: Union[str, Path]) -> AppConfig:
         )
         tagging_device_raw = "auto"
 
+    # [denoise] 段：布尔容错同 tagging（非 true/1/yes/on 一律 False）；
+    # relnoise_hint_threshold 非法类型回退 0.01；nafnet_device 枚举非法回退 auto。
+    denoise_section = data.get("denoise", {})
+    denoise_enabled = _as_bool(denoise_section.get("enabled"), True)
+    try:
+        denoise_relnoise_hint_threshold = float(
+            denoise_section.get("relnoise_hint_threshold", 0.01)
+        )
+    except (TypeError, ValueError):
+        log.warning("invalid [denoise].relnoise_hint_threshold; fallback 0.01")
+        denoise_relnoise_hint_threshold = 0.01
+    denoise_nafnet_device = str(
+        denoise_section.get("nafnet_device") or "auto"
+    ).strip().lower()
+    if denoise_nafnet_device not in ("auto", "cpu", "cuda"):
+        log.warning("[denoise].nafnet_device=%r 非法，回退 auto", denoise_nafnet_device)
+        denoise_nafnet_device = "auto"
+
     # ---- data_dir resolution ----
     raw = app_section.get("data_dir")
     if raw is None:
@@ -220,6 +248,9 @@ def load_or_init(path: Union[str, Path]) -> AppConfig:
         tagging_models_dir=tagging_models_dir,
         tagging_scan_on_import=tagging_scan_on_import,
         tagging_device=tagging_device_raw,
+        denoise_enabled=denoise_enabled,
+        denoise_relnoise_hint_threshold=denoise_relnoise_hint_threshold,
+        denoise_nafnet_device=denoise_nafnet_device,
     )
 
 

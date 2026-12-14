@@ -1,5 +1,7 @@
 import tomllib
 
+import pytest
+
 from myphoto.core.config import (
     AppConfig,
     DEFAULT_CONFIG_PATH,
@@ -255,3 +257,41 @@ def test_default_template_contains_tagging_device_hint(tmp_path):
     text = p.read_text(encoding="utf-8")
     assert "[tagging]" in text
     assert "device" in text
+
+
+# ---------- [denoise] section ----------
+
+def test_denoise_config_defaults(tmp_path):
+    cfg = load_or_init(tmp_path / "config.toml")
+    assert cfg.denoise_enabled is True
+    assert cfg.denoise_relnoise_hint_threshold == pytest.approx(0.01)
+    assert cfg.denoise_nafnet_device == "auto"
+
+
+def test_denoise_config_parsed_and_tolerant(tmp_path):
+    p = tmp_path / "config.toml"
+    p.write_text(
+        '[app]\njwt_secret="x"\n[denoise]\nenabled=false\n'
+        'relnoise_hint_threshold=0.03\nnafnet_device="cpu"\n',
+        encoding="utf-8",
+    )
+    cfg = load_or_init(p)
+    assert cfg.denoise_enabled is False
+    assert cfg.denoise_relnoise_hint_threshold == pytest.approx(0.03)
+    assert cfg.denoise_nafnet_device == "cpu"
+
+
+def test_denoise_config_bad_values_fall_back(tmp_path):
+    p = tmp_path / "config.toml"
+    # 适配说明：brief 原文为 enabled=maybe（裸词），但裸词在 TOML 中非法，
+    # tomllib 在进入配置解析前即抛 TOMLDecodeError；改为合法字符串 "maybe"，
+    # 同样走 _as_bool 容错路径（非 true/1/yes/on 一律 False），语义不变。
+    p.write_text(
+        '[app]\njwt_secret="x"\n[denoise]\nenabled="maybe"\n'
+        'relnoise_hint_threshold="oops"\nnafnet_device="gpu"\n',
+        encoding="utf-8",
+    )
+    cfg = load_or_init(p)
+    assert cfg.denoise_enabled is False                # 非 true 容错为 False
+    assert cfg.denoise_relnoise_hint_threshold == pytest.approx(0.01)  # 非法回退默认
+    assert cfg.denoise_nafnet_device == "auto"        # 非法枚举回退 auto

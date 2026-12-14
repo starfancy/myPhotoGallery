@@ -133,6 +133,15 @@ def build_app(config_path: Union[str, Path, None] = None) -> FastAPI:
         thumb_cache_dir = Path(cfg.data_dir) / ".cache" / "thumbnails"
         app.state.thumbnails = ThumbnailGenerator(thumb_cache_dir)
         app.state.thumb_usage = ThumbCacheUsage(thumb_cache_dir)
+        # 图像降噪（编辑器单图按需）：Denoiser 构造无重活，仅记录模型目录与
+        # device；chroma-split 始终可用，NAFNet 模型按需在运行期探测。
+        from myphoto.services.denoiser import Denoiser
+
+        app.state.denoiser = Denoiser(
+            resolve_models_dir(cfg, config_file),
+            device=cfg.denoise_nafnet_device,
+        )
+        app.state.denoise_enabled = cfg.denoise_enabled
         app.state.analytics = AnalyticsCache()
         from myphoto.services.timeline import TimelineCache
 
