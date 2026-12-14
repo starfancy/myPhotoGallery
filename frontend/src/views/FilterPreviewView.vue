@@ -963,7 +963,10 @@ let holdActive = false
 let holdTextureSwapped = false
 
 function holdStart() {
-  if (!renderer) return
+  // 导出编码在途时整体拦截按住手势：hold 的 setImage 会缩放 canvas backing，
+  // 挂起的 exportJpeg/toBlob 可能快照到空白或错误分辨率帧（与档位/重载路径同守）。
+  // 按钮模板未禁用，这里是 JS 层兜底；直接返回即不碰任何 hold 标志与渲染器状态。
+  if (!renderer || downloadingOriginal.value) return
   heldMix = currentMix
   heldParams.value = { ...adjustParams.value }
   // 同时绕过曲线（恒等 LUT）、调色（恒等参数）、几何（恒等 UV/源尺寸）与 LUT（mix=0），展示未加工原图
@@ -978,14 +981,15 @@ function holdStart() {
 
 /** 按住期间按当前档位加载非降噪源（fit=thumb1600，full=fullSizeImageUrl），不动缓存引用 */
 async function holdLoadOriginal(): Promise<void> {
-  if (!renderer || imageId === null) return
+  // 防御性短路：holdStart 入口已守，这里兜住加载发起前标志翻转的竞态
+  if (!renderer || imageId === null || downloadingOriginal.value) return
   try {
     const img =
       previewTier.value === "full"
         ? (await fetchSourceImage(fullSizeImageUrl(imageId, isRaw))).img
         : await loadImage(thumb1600Url)
-    // 松开/卸载先于加载完成：放弃落地，纹理本就没换过
-    if (cancelled || !holdActive || !renderer) return
+    // 松开/卸载/导出在途先于加载完成：放弃落地，纹理本就没换过
+    if (cancelled || !holdActive || !renderer || downloadingOriginal.value) return
     renderer.setImage(img)
     renderer.render(0)
     holdTextureSwapped = true
@@ -1016,11 +1020,12 @@ function holdEnd() {
 
 /** 松开后重新加载当前档位的降噪源并 setImage 恢复 */
 async function holdRestoreDenoise(): Promise<void> {
-  if (!renderer || imageId === null) return
+  // 防御性短路：松手恢复期间若导出恰好开始，不得再换纹理破坏导出快照
+  if (!renderer || imageId === null || downloadingOriginal.value) return
   try {
     const size = previewTier.value === "full" ? "full" : "1600"
     const { img } = await fetchSourceImage(sourceUrl(size))
-    if (cancelled || !renderer) return
+    if (cancelled || !renderer || downloadingOriginal.value) return
     renderer.setImage(img)
     renderer.render(currentMix)
     fitCanvas()

@@ -1015,6 +1015,72 @@ describe("FilterPreviewView", () => {
     vi.unstubAllGlobals()
   })
 
+  it("导出在途按住看原图：downloadingOriginal 守卫拦截 hold，不换纹理、不发非降噪源请求", async () => {
+    const imageUrls: string[] = []
+    recordingImage(imageUrls)
+    stubUrl()
+    stubBlobArrayBuffer()
+    const fetchFn = lutsAwareFetch()
+    vi.stubGlobal("fetch", fetchFn)
+    const w = mount(FilterPreviewView)
+    await flushPromises()
+    const r = instances()[0]
+    const panel = await openAdjustPanel(w)
+    panel.vm.$emit("update:denoise", { ...DENOISE_ON })
+    await flushPromises()
+
+    // exportJpeg 挂起：令原尺寸导出停在编码窗口，downloadingOriginal 保持 true
+    let resolveBlob: (blob: Blob) => void
+    r.exportJpeg.mockImplementationOnce(
+      () =>
+        new Promise<Blob>((resolve) => {
+          resolveBlob = resolve
+        }),
+    )
+
+    const dl = w.findAll("button").find((b) => b.text().includes("原尺寸"))!
+    await dl.trigger("click")
+    // 不 await 下载本身：flush 到 exportJpeg 挂起点即停
+    await flushPromises()
+
+    // hold 按钮模板层未禁用（与档位按钮不同）：导出期只能靠 JS 守卫兜底
+    const holdBtn = w.findAll("button").find((b) => b.text().includes("按住看原图"))!
+    expect(holdBtn.attributes("disabled")).toBeUndefined()
+
+    // 导出在途快照：hold 手势前后这些计数/URL 必须逐字不变
+    const setImageCount = r.setImage.mock.calls.length
+    const renderCount = r.render.mock.calls.length
+    const imageUrlsBefore = [...imageUrls]
+    const fetchBefore = imageFetchUrls(fetchFn)
+
+    // 按下再松开：入口守卫整体拦截，holdEnd 因 heldMix 未置位也是空操作
+    await holdBtn.trigger("pointerdown")
+    await flushPromises()
+    await holdBtn.trigger("pointerup")
+    await flushPromises()
+
+    // setImage 不因 hold 增加；同步 shader 绕过（render(0)）同样未发生
+    expect(r.setImage).toHaveBeenCalledTimes(setImageCount)
+    expect(r.render).toHaveBeenCalledTimes(renderCount)
+    // 不产生非降噪源的 Image 加载（fit 档 hold 本应 new Image(/api/thumb/..?size=1600)）
+    expect(imageUrls).toEqual(imageUrlsBefore)
+    // 不发任何 hold fetch，尤其没有 /api/thumb 与 /api/image/1（full 档 hold 走后者）
+    const holdUrls = imageFetchUrls(fetchFn).slice(fetchBefore.length)
+    expect(holdUrls).toEqual([])
+    expect(
+      holdUrls.filter((u) => u.includes("/api/thumb") || u === "/api/image/1"),
+    ).toEqual([])
+
+    // 收尾挂起的导出：finally 复位 downloadingOriginal，组件正常卸载无泄漏
+    resolveBlob!(new Blob(["x"], { type: "image/jpeg" }))
+    await flushPromises()
+    // triggerDownload 的 revokeObjectURL 在 setTimeout(0) 里，先让它在 stub 存活时跑完
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    w.unmount()
+    await flushPromises()
+    vi.unstubAllGlobals()
+  })
+
   it("适屏档原尺寸导出失败：alert 提示后 finally 仍恢复 1600 纹理", async () => {
     stubLandscapeImage()
     stubUrl()
