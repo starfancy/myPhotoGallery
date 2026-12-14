@@ -183,7 +183,7 @@ class Denoiser:
 
 行为：
 
-- 鉴权与 `get_image` 完全一致：Image → GalleryRoot → `check_gallery_access`，未授权统一 404 防枚举（先鉴权后校验参数）
+- 鉴权与 `get_image` 完全一致：Image → GalleryRoot → `check_gallery_access`，未授权统一 404 防枚举；身份认证先于一切，处理器内参数值/枚举 400 校验先于 DB 加载，400 与图片 id 无关、不构成枚举侧信道（详见 §7）
 - `strategy=nafnet` 但 `nafnet_available()=False` → 409（含"模型未部署"中文提示），前端据此隐藏入口
 - 普通格式与 RAW 均可调用；RAW 基于 `load_pil_image` 的渲染 RGB（内嵌 JPEG 预览优先），不做 Bayer 域处理
 - 输出 `image/jpeg`：1600 档 q85（与缩略图同），full 档 q92（与 full_render 同）
@@ -278,7 +278,7 @@ export function editorSourceUrl(imageId, isRaw, denoise: DenoiseState | null, si
 
 ## 11. 数据流
 
-1. 进入编辑器：拉取图片详情（含 relNoise 提示字段；口径为全分辨率解码 RGB 在预览降采样前估算，见 §4.3，随降噪首渲染经 `X-Rel-Noise` 回传）→ 渲染默认（未降噪）图源
+1. 进入编辑器：拉取图片详情（任何图片详情端点均不携带 relNoise）→ 渲染默认（未降噪）图源；relNoise 口径为全分辨率解码 RGB 在预览降采样前估算（见 §4.3），前端在 `/api/image/{id}/denoise` 首渲染响应的 `X-Rel-Noise` 头中取得该值，与 `[denoise].relnoise_hint_threshold` 比较以决定"噪声很低"提示；该阈值的下发/配置读取路径留待 Phase 2 决定，本期不规定
 2. 用户开启降噪、选强度（松手）→ 请求 `/denoise?strategy=chroma&strength=..&size=1600` → 命中缓存或同步渲染 → 替换适屏输入图
 3. 调整 shader 在降噪图上实时作用（现有 60fps 通路不变）
 4. 切 100% 档 / 全尺寸导出：请求 `size=full` 变体（首次数秒~十几秒，缓存后等同静态文件）→ 复用为全分辨率输入 → 现有导出通路
@@ -309,7 +309,7 @@ export function editorSourceUrl(imageId, isRaw, denoise: DenoiseState | null, si
 
 - chroma 输出形状/模式/值域正确，`applied` 标志在 strength=0 时为 False
 - 端点 200 + JPEG + immutable 头 + 含参 ETag；参数非法 400 矩阵；未知 strategy 400；nafnet 不可用 409
-- 鉴权：跨图库未授权统一 404；先鉴权后校验参数
+- 鉴权：跨图库未授权统一 404；身份认证先于一切，处理器内参数值/枚举 400 校验先于 DB 加载，400 与图片 id 无关、不构成枚举侧信道（详见 §7）
 - 缓存命中不重复渲染（spy）；并发 `ensure_denoise` 只渲染一次；RAW 与普通图各一条路径
 - 门控：relNoise 提示字段在干净图/高噪图上的取值区分
 
