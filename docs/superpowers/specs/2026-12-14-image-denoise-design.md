@@ -84,6 +84,8 @@ chroma 在适屏档（1600 长边，约 1.7MP）预计亚秒~2 秒，配合松�
 - U/V 通道：`cv2.fastNlMeansDenoisingColored` 取色度分量，强力（hColor=12）
 - 合并后转回 RGB
 
+> 上述三步的色彩空间近似取舍（喂入 YUV 与函数内部 BGR→CIELAB 转换的偏差、h 参数向色度通道的泄漏）见本节下方「已知取舍（2026-12 复核，cv2 5.0.0 实测）」段。
+
 **已知取舍（2026-12 复核，cv2 5.0.0 实测）：** `fastNlMeansDenoisingColored` 内部会先做 BGR→CIELAB 转换，在 CIELAB 内以 h 处理 L、以 hColor 处理 ab 再转回；本引擎喂入的是 YUV 数组，故这一步属色彩空间近似，而非真正的 U/V 独立降噪——第一强度参数 h_luma 会部分影响输出 1/2 通道（实测 h_luma 5→20 时色度输出约 7 个灰度级位移），且存在轻微的 Y→色度泄漏。输出始终为合法图像，六样品目视验证已接受该近似；更干净的逐通道 U/V `fastNlMeansDenoising` 改造作为 fast-follow 跟踪。
 
 强度 `strength∈[0,1]` 线性映射到 NL-means 的 h 参数（原型常量，3060 机标定只改常量）：
@@ -102,7 +104,7 @@ chroma 在适屏档（1600 长边，约 1.7MP）预计亚秒~2 秒，配合松�
 
 `relNoise = median(局部std / 局部mean)`，取暗平坦区（局部 std 处于低 30% 分位且亮度处于该区域低半）。实测锚点：干净图 0.000–0.005，高 ISO 夜景 0.08–0.16。
 
-- 全尺寸解码后计算最准，但有解码成本；**门控用途改在已缓存的 1600 缩略图上估算**（零额外解码，降采样会低估但足以区分"干净/高噪"两个量级）
+- **实现口径（2026-12-14 终审对齐）：在 `load_pil_image` 解码出的全分辨率 RGB 上、预览降采样（`thumbnail(1600)`）之前计算 relNoise**。该估计与请求 size 无关、不受降采样低估影响，直接复用原型验证过的 `relative_noise()`，准确度更高；解码本身是每次首渲染的必经步骤，relNoise 不引入额外解码。曾评估"在已缓存的 1600 缩略图上估算（零额外解码、降采样会低估但足以区分两个量级）"的变体，因低估噪声且仍需一次像素读入而**未采用**；3060 真机成本核查见 §13
 - 它是 UI 引导信号（默认开关、提示文案），不是硬阻断；阈值初定 `relnoise_hint_threshold ≈ 0.01`，写入 config 可调，待 3060 机更多样品标定
 
 ## 5. 总体架构
@@ -152,7 +154,9 @@ class Denoiser:
     def nafnet_available(self) -> bool: ...        # 查 nafnet-sidd-w32.onnx，不加载
     def available_strategies(self) -> list[str]: ...
     def unavailable_reason(self, strategy: str) -> str | None: ...
-    def rel_noise_from_thumb(self, thumb_path: Path) -> float: ...   # 门控估算
+    # 注：实现中没有 rel_noise_from_thumb 方法——relNoise 由模块级纯函数
+    # relative_noise(rgb01) 在 denoise() 内对全分辨率解码 RGB（预览降采样前）
+    # 计算，口径见 §4.3；DenoiseResult.rel_noise 携带该值
     def denoise(self, source: str, is_raw: bool, req: DenoiseRequest) -> DenoiseResult: ...
 ```
 
@@ -189,13 +193,17 @@ class Denoiser:
   - `X-Rel-Noise: <float>`、`X-Denoise-Applied: 0|1`（供前端调试/门控，不依赖 JS 必读）
 - 错误：图片/文件缺失 404；解码失败包 `ImageDecodeError` → 500，不泄漏磁盘路径
 - 不支持 Range（与 `/render` 同理由，整图加载）
+- 参数校验分层（2026-12-14 终审对齐实现）：
+  - **值域/枚举违规**（未知 strategy、strength 越界、size 非 1600/full）由处理器内手工校验，返回应用统一 400 信封（`{"error": {"code", "message"}}`）；这些检查在 DB 加载之前执行
+  - **类型错误的查询值**（如 `strength=abc`、`image_id` 非整数）在进入处理器前由 FastAPI/Pydantic 拒绝，返回框架原生 422 信封；目前尚无全局 `RequestValidationError` 处理器，422→应用统一信封的收敛记为房源级（house-level）fast-follow
+  - 鉴权依赖 `current_user` 仍先于一切：未登录先拿 401，无权/缺失统一 404；400 只反馈参数本身、不携带图片 id 是否存在的信息，因此不构成 id 枚举侧信道
 
 ## 8. 缓存与并发
 
 扩展 `ThumbnailGenerator`：
 
 - 路径：`.cache/thumbnails/{sha1[:2]}/{sha1}/denoise/{strategy}-{size_tag}-{strength_tag}.jpg`
-  - 例：`chroma-1600-s05.jpg`、`chroma-full-s05.jpg`；strength_tag 取 `s00/s025/s05/s075/s1`
+  - 例：`chroma-1600-s050.jpg`、`chroma-full-s050.jpg`；strength_tag 取零填充三位 `s000/s025/s050/s075/s100`
 - `denoise_cache_path(sha1, strategy, size_tag, strength_tag)` 与 `async ensure_denoise(...)`
 - per-(sha1,参数) `asyncio.Lock` 合并并发首请求，双检后再渲染；锁字典随 key 累积（与现有 `_full_locks` 同取舍）
 - 渲染走 `asyncio.to_thread`
@@ -270,7 +278,7 @@ export function editorSourceUrl(imageId, isRaw, denoise: DenoiseState | null, si
 
 ## 11. 数据流
 
-1. 进入编辑器：拉取图片详情（含 relNoise 提示字段，基于 1600 缩略图实时估算、进程内缓存）→ 渲染默认（未降噪）图源
+1. 进入编辑器：拉取图片详情（含 relNoise 提示字段；口径为全分辨率解码 RGB 在预览降采样前估算，见 §4.3，随降噪首渲染经 `X-Rel-Noise` 回传）→ 渲染默认（未降噪）图源
 2. 用户开启降噪、选强度（松手）→ 请求 `/denoise?strategy=chroma&strength=..&size=1600` → 命中缓存或同步渲染 → 替换适屏输入图
 3. 调整 shader 在降噪图上实时作用（现有 60fps 通路不变）
 4. 切 100% 档 / 全尺寸导出：请求 `size=full` 变体（首次数秒~十几秒，缓存后等同静态文件）→ 复用为全分辨率输入 → 现有导出通路
@@ -279,7 +287,7 @@ export function editorSourceUrl(imageId, isRaw, denoise: DenoiseState | null, si
 ## 12. 边界与降级
 
 - cv2 异常/解码失败：端点 500，前端 alert 并自动回退原始图源，不停留在破图
-- `strength=0`：引擎 no-op，端点可直接 302 到原始图源 URL（前端本就支持该 URL），不产生重编码损耗
+- `strength=0`：引擎 no-op（`applied=False`、内容等同原图），**实现上端点仍走统一渲染路径重编码并缓存该 no-op 变体**（缓存条目有上界，单图最多 10 个文件，与计划验收口径一致）；最初草图的"302 跳到原始图源 URL、零重编码"未采用——统一路径让 ETag/缓存头/前端图源切换只有一条逻辑，重编码损耗经 q85/q92 可接受且每参数只付一次
 - relNoise 极低：仅 UI 提示，不硬阻断；用户显式开启仍执行
 - NAFNet 未部署：`nafnet_available()=False`，前端不渲染该方式，端点被直接调用返回 409
 - 全尺寸降噪耗时：仅首次且永久缓存；适屏预览始终走 1600 小图保证响应；不做前端超时取消（Image 原生加载可中止）
@@ -318,6 +326,7 @@ export function editorSourceUrl(imageId, isRaw, denoise: DenoiseState | null, si
 - 高 ISO 样品（3/4/5）端到端：适屏降噪响应、100% 档与全尺寸导出画质、EXIF 保留
 - 干净图（1/2）：提示出现、强制开启的代价、强度 5 档主观标定
 - 缓存二次命中耗时/响应头；并发首请求只渲染一次；RAW 样品通路
+- （2026-12-14 终审补项）全分辨率 relNoise 成本核查：在 20MP+ 样品上测量 1600 预览请求中 `relative_noise()`（全分辨率解码 RGB、降采样前）的耗时与内存；若成本可见，fast-follow 把该调用移到 `thumbnail()` 降采样之后
 - 顺带补 NAFNet CUDA 计时（后续期输入）与中间档 relNoise 阈值标定
 
 ## 14. 分期交付

@@ -54,7 +54,7 @@
   - `relative_noise(rgb01: np.ndarray) -> float`：暗平坦区 std/mean 中位数
   - `strength_tag(strength_q: float) -> str`：缓存文件名段，`s000/s025/s050/s075/s100`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 创建 `backend/tests/test_denoiser.py`：
 
@@ -131,12 +131,12 @@ def test_relative_noise_grows_with_added_gaussian_noise():
     assert relative_noise(noisy) > 0.05
 ```
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 Run: `python -m pytest backend/tests/test_denoiser.py -v`
 Expected: FAIL，`ModuleNotFoundError: No module named 'myphoto.services.denoiser'`
 
-- [ ] **Step 3: 实现纯函数（含从原型迁移的 relNoise）**
+- [x] **Step 3: 实现纯函数（含从原型迁移的 relNoise）**
 
 创建 `backend/src/myphoto/services/denoiser.py`，本 Task 先落常量与纯函数：
 
@@ -213,12 +213,12 @@ def relative_noise(rgb01: np.ndarray) -> float:
     return float(np.median(lstd[region] / np.maximum(gray[region], 1e-3)))
 ```
 
-- [ ] **Step 4: 跑测试确认通过**
+- [x] **Step 4: 跑测试确认通过**
 
 Run: `python -m pytest backend/tests/test_denoiser.py -v`
 Expected: 7 个测试全 PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add backend/src/myphoto/services/denoiser.py backend/tests/test_denoiser.py
@@ -240,7 +240,7 @@ git commit -m "feat(denoise): 降噪引擎纯函数（强度量化/h 映射/relN
   - 数据类 `DenoiseRequest(strategy, strength, size)`、`DenoiseResult(image, applied, strategy, strength_q, rel_noise)`
   - `class Denoiser`：`chroma_available()`、`nafnet_available()`、`available_strategies()`、`unavailable_reason(strategy)`、`denoise(source, is_raw, req) -> DenoiseResult`
 
-- [ ] **Step 1: 追加失败测试**
+- [x] **Step 1: 追加失败测试**
 
 在 `test_denoiser.py` 追加：
 
@@ -312,12 +312,12 @@ def test_denoiser_nafnet_request_raises_when_unavailable(tmp_path):
 
 （文件顶部补 `from PIL import Image as PILImage`。）
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 Run: `python -m pytest backend/tests/test_denoiser.py -v`
 Expected: FAIL，`ImportError: cannot import name 'chroma_split'`
 
-- [ ] **Step 3: 实现 chroma_split、数据类与 Denoiser**
+- [x] **Step 3: 实现 chroma_split、数据类与 Denoiser**
 
 在 `denoiser.py` 追加：
 
@@ -410,12 +410,12 @@ class Denoiser:
         return DenoiseResult(out_img, True, "chroma", strength_q, rel_noise)
 ```
 
-- [ ] **Step 4: 跑测试确认通过**
+- [x] **Step 4: 跑测试确认通过**
 
 Run: `python -m pytest backend/tests/test_denoiser.py -v`
 Expected: 12 个测试全 PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add backend/src/myphoto/services/denoiser.py backend/tests/test_denoiser.py
@@ -437,7 +437,7 @@ git commit -m "feat(denoise): chroma-split 算法与 Denoiser 引擎、NAFNet �
     → `{cache}/{sha1[:2]}/{sha1}/denoise/{strategy}-{size_tag}-{strength_tag}.jpg`
   - `async ensure_denoise(sha1, source_path, is_raw, req, denoiser, quality) -> Path`；per-key 锁、双检、`to_thread`
 
-- [ ] **Step 1: 追加失败测试**
+- [x] **Step 1: 追加失败测试**
 
 在 `backend/tests/test_thumbnails.py` 末尾追加（复用文件现有 `_jpg` helper 与 import）：
 
@@ -498,12 +498,12 @@ async def test_ensure_denoise_concurrent_renders_once(tmp_path):
     assert results[0] == results[1] and d.calls == 1
 ```
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 Run: `python -m pytest backend/tests/test_thumbnails.py -v`
 Expected: FAIL，`AttributeError: ... has no attribute 'denoise_cache_path'`
 
-- [ ] **Step 3: 实现缓存方法**
+- [x] **Step 3: 实现缓存方法**
 
 在 `thumbnails.py` 顶部 import 区加：
 
@@ -564,12 +564,12 @@ def _render_denoise(
     result.image.save(out, "JPEG", quality=quality, optimize=True)
 ```
 
-- [ ] **Step 4: 跑测试确认通过**
+- [x] **Step 4: 跑测试确认通过**
 
 Run: `python -m pytest backend/tests/test_thumbnails.py -v`
 Expected: 原有测试 + 新增 4 个全 PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add backend/src/myphoto/imaging/thumbnails.py backend/tests/test_thumbnails.py
@@ -588,7 +588,7 @@ git commit -m "feat(denoise): ThumbnailGenerator 降噪变体缓存与 per-key �
 - Consumes: 现有 `_as_bool`、`resolve_models_dir`
 - Produces: `AppConfig.denoise_enabled`(bool, 默认 True)、`denoise_relnoise_hint_threshold`(float, 默认 0.01)、`denoise_nafnet_device`(str, 默认 "auto")；`app.state.denoiser`、`app.state.denoise_enabled`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `backend/tests/test_config.py` 追加：
 
@@ -626,12 +626,12 @@ def test_denoise_config_bad_values_fall_back(tmp_path):
     assert cfg.denoise_nafnet_device == "auto"        # 非法枚举回退 auto
 ```
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 Run: `python -m pytest backend/tests/test_config.py -v`
 Expected: FAIL，`AttributeError: 'AppConfig' has no attribute 'denoise_enabled'`
 
-- [ ] **Step 3: 实现配置解析**
+- [x] **Step 3: 实现配置解析**
 
 `config.py`：
 1. `AppConfig` 增加三字段（放在 tagging 字段之后）：`denoise_enabled: bool`、`denoise_relnoise_hint_threshold: float`、`denoise_nafnet_device: str`
@@ -667,7 +667,7 @@ Expected: FAIL，`AttributeError: 'AppConfig' has no attribute 'denoise_enabled'
 
 并在 `AppConfig(...)` 构造处传入三个新字段。
 
-- [ ] **Step 4: main.py 装配**
+- [x] **Step 4: main.py 装配**
 
 `main.py` 在 `app.state.thumbnails = ...` 附近加：
 
@@ -681,13 +681,13 @@ Expected: FAIL，`AttributeError: 'AppConfig' has no attribute 'denoise_enabled'
         app.state.denoise_enabled = cfg.denoise_enabled
 ```
 
-- [ ] **Step 5: 跑测试 + 启动烟测**
+- [x] **Step 5: 跑测试 + 启动烟测**
 
 Run: `python -m pytest backend/tests/test_config.py -v`
 Expected: 全 PASS
 再跑 `python -m pytest backend/tests -v` 确认装配未破坏既有启动测试。
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add backend/src/myphoto/core/config.py backend/src/myphoto/main.py backend/tests/test_config.py
@@ -708,7 +708,7 @@ git commit -m "feat(denoise): 新增 [denoise] 配置段并装配 app.state.deno
   - 200 `image/jpeg`，immutable 头，`ETag="{sha1}-{strategy}-{size_tag}-{strength_tag}"`，`X-Rel-Noise`、`X-Denoise-Applied`
   - 参数非法 400；总开关关 / nafnet 不可用 409；未授权/缺失 404；解码失败 500
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 在 `test_routes_media.py` 末尾追加（复用 `env` fixture、`_jpg`、`_patch_render` 模式；这里 monkeypatch Denoiser.denoise 产出合成图）：
 
@@ -796,12 +796,12 @@ def test_denoise_unauthorized_gallery_404(client_two_galleries):
 
 > 实施期注意：`env` fixture 若未暴露 app，用 `client_two_galleries` 或在 fixture 解构里取；`_add_viewer_with_galleries` 已在该测试文件其他用例中使用，沿用其 import。409 的 `AppError` code 需在路由用一个新 code 字符串 `strategy_unavailable`（与现有 `bad_request`/`not_found` 同构）。
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 Run: `python -m pytest backend/tests/test_routes_media.py -v`
 Expected: 新测试 FAIL（404，路由不存在）
 
-- [ ] **Step 3: 实现路由**
+- [x] **Step 3: 实现路由**
 
 在 `media.py` 的 `render_raw_image` 之后追加。先在文件顶部确认 `Query` 已从 fastapi import（无则补 `from fastapi import Query`）：
 
@@ -875,17 +875,17 @@ async def denoise_image(
 
 > **实施期决策点（二选一，写代码时定）：** 要稳定回传 `X-Rel-Noise`，推荐把 `ensure_denoise` 的返回从 `Path` 改为 `tuple[Path, DenoiseResult]`（同步更新 Task 3 的测试断言）；若本期前端不读该头，则按上面最小实现省略它，relNoise 改由后续独立轻量端点提供。优先前者，保持 spec §7 契约完整。
 
-- [ ] **Step 4: 跑测试确认通过**
+- [x] **Step 4: 跑测试确认通过**
 
 Run: `python -m pytest backend/tests/test_routes_media.py -v`
 Expected: 原有 + 新增 6 个全 PASS
 
-- [ ] **Step 5: 后端全量回归**
+- [x] **Step 5: 后端全量回归**
 
 Run: `python -m pytest backend/tests -v`
 Expected: 全绿（确认数量，记为新基线）
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add backend/src/myphoto/api/routes/media.py backend/tests/test_routes_media.py \
@@ -909,3 +909,15 @@ git commit -m "feat(denoise): 新增 GET /api/image/{id}/denoise 参数化降噪
 - 零新增依赖；NAFNet 仅门控不推理，不破坏"运行时零 torch"约束
 - 缓存条目有上界：chroma 5 档 × 2 尺寸 = 单图最多 10 个文件，与现有缓存清理机制同族
 - Task 5 留了一个 `X-Rel-Noise` 回传方式的实施期决策点，已在步骤内给出推荐方案与兜底
+
+## 实施记录（2026-12-14 终审修复波次）
+
+计划全部 Task 落地后，终审修复波次对实现与文档做了如下收口（TDD，两个新增测试先红后绿）：
+
+1. **NAFNet 无条件守卫（spec §6.2，合并阻断项）**：`Denoiser.denoise` 在未知策略校验之后，对 `strategy="nafnet"` 无条件抛 `StrategyUnavailable`，与 ONNX 文件是否存在无关；`nafnet_available()`/文件门控保持原样，供后续期接入推理时翻转。下游 no-op 分支去掉不可达的 nafnet 条件，仅保留 `strength_q <= 0.0` 短路。路由在既有 `ThumbnailError`/`ImageDecodeError → 500` 双捕旁新增 `StrategyUnavailable → 409 strategy_unavailable`，覆盖"占位模型存在、路由文件门控放行"的可达路径，杜绝静默 200 no-op 毒化缓存文件名。
+2. **`ensure_denoise` 元组契约**：采纳 Task 5 决策点的推荐方案，返回值由 `Path` 改为 `(Path, DenoiseResult | None)`——新渲染带回引擎结果供响应头取 `X-Rel-Noise`/`X-Denoise-Applied`，缓存命中第二位为 `None`。
+3. **量化强度统一锁键/路径（commit 70051b2）**：缓存锁键与路径统一使用路由边界量化后的强度，闭合同档原始强度（如 0.4 与 0.5 同档）并发写竞争。
+4. **两处仅测试侧的计划缺陷修正**：
+   - Task 2 计划稿 monkeypatch `load_pil_image` 直接返回共享 `fake`，但 `thumbnail()` 原地降采样会污染第二次调用；实现改为 `lambda *a, **k: fake.copy()`，每次返回独立副本。
+   - Task 4 容错测试计划稿写裸词 `enabled=maybe`，在 TOML 中非法、tomllib 解析期即抛 `TOMLDecodeError`；实现改为合法字符串 `"maybe"`，同样走 `_as_bool` 容错路径，语义不变。
+5. **spec 对齐实现契约**：§4.3/§6.1 relNoise 改为"全分辨率解码 RGB、预览降采样前计算"口径并记录 1600 缩略图变体未采用；§13 补 3060 全分辨率 relNoise 耗时/内存冒烟项；§7 补 400（处理器校验）/422（FastAPI 类型校验、无全局 RequestValidationError 处理器）分层与鉴权先后说明；§8 缓存标签示例更正为零填充 `s000/s050`；§12 记录 strength=0 重编码缓存 no-op 变体（非 302）；§4.2 补「已知取舍」交叉引用；§11 同步 relNoise 口径。
