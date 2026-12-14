@@ -632,6 +632,12 @@ function toggleTier(): void {
 // ---- 降噪图源切换：editorSourceUrl 收口，fetch 读 X-Rel-Noise，失败自动回退 ----
 /** 图源加载代次：快速连续切换时仅最新代次可落地，旧代次回调静默短路，避免旧图覆盖新图 */
 let sourceLoadToken = 0
+/**
+ * 导出在途被 downloadingOriginal 守卫拦下的图源补刷记账：
+ * 此时 composable 降噪状态已落地但纹理不能换（setImage 会缩放 backing 破坏挂起的导出快照），
+ * onDownloadOriginal 的 finally 复位 downloadingOriginal 后据此补刷一次，收敛预览-状态分歧。
+ */
+let sourceRefreshPending = false
 
 /** 按当前 denoise 状态与档位计算图源 URL（降噪关闭时与历史 URL 逐字相等） */
 function sourceUrl(size: "1600" | "full"): string {
@@ -713,7 +719,14 @@ async function applySources(token: number): Promise<void> {
  * alert 中文提示 → 关闭降噪 → 重新加载非降噪源还原画面，不停留在破图。
  */
 async function reloadSourceImage(): Promise<void> {
-  if (!renderer || imageId === null || downloadingOriginal.value) return
+  // 导出在途：换纹理会缩放 canvas backing、破坏挂起的 exportJpeg 快照，整体拦下；
+  // 但 composable 状态已经落地，记账待 finally 复位 downloadingOriginal 后补刷，
+  // 否则预览纹理与降噪状态分歧（fit 恢复与 switchToFit 复用的都是 stale lastImg，不会自愈）。
+  if (downloadingOriginal.value) {
+    sourceRefreshPending = true
+    return
+  }
+  if (!renderer || imageId === null) return
   const token = ++sourceLoadToken
   sourceLoading.value = true
   try {
@@ -1165,6 +1178,12 @@ async function onDownloadOriginal() {
       fitCanvas()
     }
     downloadingOriginal.value = false
+    // 在途被守卫拦下的降噪状态变更：先清标志防重入，再按最新 composable 状态补刷一次图源。
+    // 卸载后不补刷——与上方恢复块同一 cancelled/renderer 守卫，不碰已释放的渲染器。
+    if (sourceRefreshPending) {
+      sourceRefreshPending = false
+      if (!cancelled && renderer) void reloadSourceImage()
+    }
   }
 }
 

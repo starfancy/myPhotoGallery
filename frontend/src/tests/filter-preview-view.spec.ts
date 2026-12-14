@@ -126,11 +126,14 @@ function lutsAwareFetch() {
       return { ok: true, text: async () => "LUT_3D_SIZE 1\n0.1 0.2 0.3" }
     }
     // 全尺寸源：视图走 res.arrayBuffer()，同时保留 blob 桩兼容其他路径。
-    // headers 形态对齐真实 Response（小写键查询）：降噪响应缓存未命中带 X-Rel-Noise
+    // headers 形态对齐真实 Response（小写键查询）：生产契约（后端 media.py）仅 /denoise
+    // 缓存未命中响应带 X-Rel-Noise；普通图片源（thumb//api/image/{id}//render）无头，get 返回 null。
+    const isDenoiseSource = String(url).includes("/denoise")
     return {
       ok: true,
       headers: {
-        get: (k: string) => (String(k).toLowerCase() === "x-rel-noise" ? "0.004" : null),
+        get: (k: string) =>
+          String(k).toLowerCase() === "x-rel-noise" && isDenoiseSource ? "0.004" : null,
       },
       blob: async () => new Blob([new Uint8Array(8)], { type: "image/jpeg" }),
       arrayBuffer: async () => new Uint8Array(8).buffer,
@@ -1076,6 +1079,68 @@ describe("FilterPreviewView", () => {
     await flushPromises()
     // triggerDownload 的 revokeObjectURL 在 setTimeout(0) 里，先让它在 stub 存活时跑完
     await new Promise((resolve) => setTimeout(resolve, 0))
+    w.unmount()
+    await flushPromises()
+    vi.unstubAllGlobals()
+  })
+
+  it("导出在途关闭降噪：在途无新图源请求，结束后按最新状态补刷一次非降噪源", async () => {
+    const imageUrls: string[] = []
+    recordingImage(imageUrls)
+    stubUrl()
+    stubBlobArrayBuffer()
+    const fetchFn = lutsAwareFetch()
+    vi.stubGlobal("fetch", fetchFn)
+    const w = mount(FilterPreviewView)
+    await flushPromises()
+    const r = instances()[0]
+    const panel = await openAdjustPanel(w)
+    // 先开降噪：fit 图源切到 denoise 1600，lastImg 为降噪纹理
+    panel.vm.$emit("update:denoise", { ...DENOISE_ON })
+    await flushPromises()
+    expect(panel.props("denoise").enabled).toBe(true)
+    expect(imageFetchUrls(fetchFn).at(-1)).toBe(denoiseUrl(0.5, "1600"))
+
+    // exportJpeg 挂起：令原尺寸导出停在编码窗口，downloadingOriginal 保持 true
+    let resolveBlob: (blob: Blob) => void
+    r.exportJpeg.mockImplementationOnce(
+      () =>
+        new Promise<Blob>((resolve) => {
+          resolveBlob = resolve
+        }),
+    )
+
+    const dl = w.findAll("button").find((b) => b.text().includes("原尺寸"))!
+    await dl.trigger("click")
+    // 不 await 下载本身：flush 到 exportJpeg 挂起点即停，downloadingOriginal 保持 true
+    await flushPromises()
+
+    // 在途快照：toggle 之后的任何新增图源请求都以此为基线
+    const imageUrlsBefore = [...imageUrls]
+    const fetchBefore = imageFetchUrls(fetchFn)
+
+    // 在途关闭降噪：composable 状态立即落地，但 reloadSourceImage 被 downloadingOriginal 守卫拦下
+    panel.vm.$emit("update:denoise", { enabled: false, strategy: "chroma", strength: 0.5 })
+    await flushPromises()
+    expect(panel.props("denoise").enabled).toBe(false)
+    // 在途期间不产生任何新图源请求：fetch 与 Image src 均零增长
+    expect(imageFetchUrls(fetchFn)).toEqual(fetchBefore)
+    expect(imageUrls).toEqual(imageUrlsBefore)
+
+    // 结束挂起的导出：finally 复位 downloadingOriginal 后应补刷一次非降噪源
+    resolveBlob!(new Blob(["x"], { type: "image/jpeg" }))
+    await flushPromises()
+    // triggerDownload 的 revokeObjectURL 在 setTimeout(0) 里，先让它在 stub 存活时跑完
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await flushPromises()
+
+    // fit 档非降噪补刷走直接 loadImage：末张 Image 回到 thumb1600
+    expect(imageUrls.at(-1)).toBe("/api/thumb/abc123?size=1600")
+    // toggle 之后零新增图片 fetch，尤其不再请求任何 /denoise URL
+    const afterToggleFetches = imageFetchUrls(fetchFn).slice(fetchBefore.length)
+    expect(afterToggleFetches).toEqual([])
+    expect(afterToggleFetches.filter((u) => u.includes("/denoise"))).toEqual([])
+
     w.unmount()
     await flushPromises()
     vi.unstubAllGlobals()
