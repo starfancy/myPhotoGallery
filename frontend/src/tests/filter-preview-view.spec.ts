@@ -125,14 +125,92 @@ function lutsAwareFetch() {
     if (String(url).includes("/cube")) {
       return { ok: true, text: async () => "LUT_3D_SIZE 1\n0.1 0.2 0.3" }
     }
-    // 全尺寸源：视图走 res.arrayBuffer()，同时保留 blob 桩兼容其他路径
+    // 全尺寸源：视图走 res.arrayBuffer()，同时保留 blob 桩兼容其他路径。
+    // headers 形态对齐真实 Response（小写键查询）：降噪响应缓存未命中带 X-Rel-Noise
     return {
       ok: true,
+      headers: {
+        get: (k: string) => (String(k).toLowerCase() === "x-rel-noise" ? "0.004" : null),
+      },
       blob: async () => new Blob([new Uint8Array(8)], { type: "image/jpeg" }),
       arrayBuffer: async () => new Uint8Array(8).buffer,
     }
   })
 }
+
+// 记录所有 new Image() 的 src：非降噪图源直链（thumb/objectURL）都留痕，供 URL 逐字断言
+function recordingImage(imageUrls: string[]) {
+  vi.stubGlobal("Image", class {
+    onload: (() => void) | null = null
+    onerror: ((err: unknown) => void) | null = null
+    set src(url: string) {
+      imageUrls.push(url)
+      queueMicrotask(() => {
+        ;(this as unknown as { width: number }).width = 1600
+        ;(this as unknown as { height: number }).height = 1000
+        this.onload?.()
+      })
+    }
+  })
+}
+
+// 仅 blob: URL（fetch→objectURL 的降噪链路）解码失败、直链仍成功的 Image 桩
+function blobRejectingImage(imageUrls: string[]) {
+  vi.stubGlobal("Image", class {
+    onload: (() => void) | null = null
+    onerror: ((err: unknown) => void) | null = null
+    set src(url: string) {
+      imageUrls.push(url)
+      queueMicrotask(() => {
+        if (url.startsWith("blob:")) {
+          this.onerror?.(new Error("image load failed"))
+          return
+        }
+        ;(this as unknown as { width: number }).width = 1600
+        ;(this as unknown as { height: number }).height = 1000
+        this.onload?.()
+      })
+    }
+  })
+}
+
+// 与 lutsAwareFetch 同构但允许定制图片响应：denoise 失败 / 无头 / 自定义 relNoise
+function customImageFetch(
+  imageResponse: (url: string) => Record<string, unknown>,
+) {
+  return vi.fn(async (url: string) => {
+    if (url === "/api/luts") {
+      return {
+        ok: true,
+        json: async () => [
+          { group: "synthetic", items: [{ slug: "warm", label: "暖色调", sort_order: 0 }] },
+        ],
+      }
+    }
+    if (String(url).includes("/cube")) {
+      return { ok: true, text: async () => "LUT_3D_SIZE 1\n0.1 0.2 0.3" }
+    }
+    return imageResponse(url)
+  })
+}
+
+const okImageResponse = (relNoise: string | null) => ({
+  ok: true,
+  headers: {
+    get: (k: string) => (String(k).toLowerCase() === "x-rel-noise" ? relNoise : null),
+  },
+  blob: async () => new Blob([new Uint8Array(8)], { type: "image/jpeg" }),
+  arrayBuffer: async () => new Uint8Array(8).buffer,
+})
+
+// 找 AdjustPanel 子组件并切到调整 tab 使其挂载
+async function openAdjustPanel(w: ReturnType<typeof mount>) {
+  await w.findAll('[data-test="side-tab"]')[1].trigger("click")
+  await flushPromises()
+  return w.findComponent({ name: "AdjustPanel" })
+}
+
+const DENOISE_ON = { enabled: true, strategy: "chroma" as const, strength: 0.5 }
 
 // 前序用例的 vi.unstubAllGlobals 会清掉文件级 Image/URL 桩，新用例按需补齐
 function stubLandscapeImage() {
@@ -1300,5 +1378,373 @@ describe("FilterPreviewView", () => {
     // triggerDownload 的 revokeObjectURL 在 setTimeout(0) 里，先让它在 stub 存活时跑完
     await new Promise((resolve) => setTimeout(resolve, 0))
     vi.unstubAllGlobals()
+  })
+
+  // ---- 降噪图源切换（Task 4）：收口/防抖/回退/按住绕过/导出 EXIF ----
+  const denoiseUrl = (strength: number, size: "1600" | "full") =>
+    `/api/image/1/denoise?strategy=chroma&strength=${strength}&size=${size}`
+
+  describe("降噪图源切换", () => {
+    it("回归：默认关闭时挂载直取 thumb1600，100% 档 URL 与历史逐字相等且无 denoise 请求", async () => {
+      const imageUrls: string[] = []
+      recordingImage(imageUrls)
+      stubUrl()
+      const fetchFn = lutsAwareFetch()
+      vi.stubGlobal("fetch", fetchFn)
+      const w = mount(FilterPreviewView)
+      await flushPromises()
+      expect(imageUrls[0]).toBe("/api/thumb/abc123?size=1600")
+
+      await w.get('[data-test="preview-tier"]').trigger("click")
+      await flushPromises()
+      expect(imageFetchUrls(fetchFn)).toEqual(["/api/image/1"])
+      vi.unstubAllGlobals()
+    })
+
+    it("开启降噪：fit 档 fetch denoise 1600 换纹理，并从 X-Rel-Noise 头得到低噪声提示", async () => {
+      const imageUrls: string[] = []
+      recordingImage(imageUrls)
+      stubUrl()
+      const fetchFn = lutsAwareFetch()
+      vi.stubGlobal("fetch", fetchFn)
+      const w = mount(FilterPreviewView)
+      await flushPromises()
+      const r = instances()[0]
+      const panel = await openAdjustPanel(w)
+      // R2：图库模式硬编码 chroma
+      expect(panel.props("availableStrategies")).toEqual(["chroma"])
+      r.setImage.mockClear()
+      fetchFn.mockClear()
+
+      panel.vm.$emit("update:denoise", { ...DENOISE_ON })
+      await flushPromises()
+
+      expect(imageFetchUrls(fetchFn)).toEqual([denoiseUrl(0.5, "1600")])
+      // 降噪走 fetch→objectURL：Image 拿到的是 blob: URL 而非直链
+      expect(imageUrls.at(-1)).toBe("blob:fake")
+      expect(r.setImage).toHaveBeenCalledTimes(1)
+      // R1：X-Rel-Noise=0.004 < 0.01，提示回流面板
+      expect(panel.props("relNoiseHint")).toBe(true)
+      expect(w.text()).toContain("噪声很低")
+      expect(w.find('[data-test="source-loading"]').exists()).toBe(false)
+      vi.unstubAllGlobals()
+    })
+
+    it("强度 input 只写状态不请求；松手 commit 恰好一次请求且强度已量化到 0.25", async () => {
+      const imageUrls: string[] = []
+      recordingImage(imageUrls)
+      stubUrl()
+      const fetchFn = lutsAwareFetch()
+      vi.stubGlobal("fetch", fetchFn)
+      const w = mount(FilterPreviewView)
+      await flushPromises()
+      const panel = await openAdjustPanel(w)
+
+      panel.vm.$emit("update:denoise", { ...DENOISE_ON })
+      await flushPromises()
+      fetchFn.mockClear()
+      imageUrls.length = 0
+
+      // 拖动 input：0.33 透传后由 composable 量化为 0.25，但不发起任何请求
+      panel.vm.$emit("update:denoise", { enabled: true, strategy: "chroma", strength: 0.33 })
+      await flushPromises()
+      expect(imageFetchUrls(fetchFn)).toEqual([])
+      expect(panel.props("denoise").strength).toBe(0.25)
+
+      // 松手 commit：恰好一次图源请求，URL 带量化后的 0.25
+      panel.vm.$emit("denoise-strength-commit")
+      await flushPromises()
+      expect(imageFetchUrls(fetchFn)).toEqual([denoiseUrl(0.25, "1600")])
+      vi.unstubAllGlobals()
+    })
+
+    it("不同 strength 产生不同 denoise URL；关闭降噪后图源还原 thumb1600", async () => {
+      const imageUrls: string[] = []
+      recordingImage(imageUrls)
+      stubUrl()
+      const fetchFn = lutsAwareFetch()
+      vi.stubGlobal("fetch", fetchFn)
+      const w = mount(FilterPreviewView)
+      await flushPromises()
+      const panel = await openAdjustPanel(w)
+
+      panel.vm.$emit("update:denoise", { ...DENOISE_ON })
+      await flushPromises()
+      expect(imageFetchUrls(fetchFn).at(-1)).toBe(denoiseUrl(0.5, "1600"))
+
+      panel.vm.$emit("update:denoise", { enabled: true, strategy: "chroma", strength: 0.75 })
+      panel.vm.$emit("denoise-strength-commit")
+      await flushPromises()
+      expect(imageFetchUrls(fetchFn).at(-1)).toBe(denoiseUrl(0.75, "1600"))
+
+      // 关闭：enabled 翻转立即重载非降噪源，fit 档走直接 loadImage
+      panel.vm.$emit("update:denoise", { enabled: false, strategy: "chroma", strength: 0.75 })
+      await flushPromises()
+      expect(panel.props("denoise").enabled).toBe(false)
+      expect(imageUrls.at(-1)).toBe("/api/thumb/abc123?size=1600")
+      vi.unstubAllGlobals()
+    })
+
+    it("降噪开启时切 100% 档请求 denoise full，回适屏复用已加载的降噪 1600 纹理", async () => {
+      const imageUrls: string[] = []
+      recordingImage(imageUrls)
+      stubUrl()
+      const fetchFn = lutsAwareFetch()
+      vi.stubGlobal("fetch", fetchFn)
+      const w = mount(FilterPreviewView)
+      await flushPromises()
+      const r = instances()[0]
+      const panel = await openAdjustPanel(w)
+      panel.vm.$emit("update:denoise", { ...DENOISE_ON })
+      await flushPromises()
+
+      await w.get('[data-test="preview-tier"]').trigger("click")
+      await flushPromises()
+      expect(imageFetchUrls(fetchFn)).toContain(denoiseUrl(0.5, "full"))
+      const setImageAtFull = r.setImage.mock.calls.length
+
+      await w.get('[data-test="preview-tier"]').trigger("click")
+      await flushPromises()
+      // switchToFit 同步复用 lastImg（降噪 1600），无新 fetch
+      expect(r.setImage).toHaveBeenCalledTimes(setImageAtFull + 1)
+      vi.unstubAllGlobals()
+    })
+
+    it("降噪请求 !ok：alert 中文提示、自动关闭降噪并还原非降噪图源", async () => {
+      const imageUrls: string[] = []
+      recordingImage(imageUrls)
+      stubUrl()
+      const fetchFn = customImageFetch((url) =>
+        String(url).includes("/denoise")
+          ? {
+              ok: false,
+              status: 500,
+              headers: { get: () => null },
+              arrayBuffer: async () => new ArrayBuffer(0),
+            }
+          : okImageResponse(null),
+      )
+      vi.stubGlobal("fetch", fetchFn)
+      const alertSpy = vi.spyOn(window, "alert").mockImplementation(() => {})
+      const w = mount(FilterPreviewView)
+      await flushPromises()
+      const r = instances()[0]
+      const panel = await openAdjustPanel(w)
+
+      panel.vm.$emit("update:denoise", { ...DENOISE_ON })
+      await flushPromises()
+
+      expect(alertSpy).toHaveBeenCalledWith("降噪图片加载失败，已恢复原图")
+      expect(panel.props("denoise").enabled).toBe(false)
+      // 回退路径重新加载 thumb1600 并 setImage，画面不停留在破图
+      expect(imageUrls.at(-1)).toBe("/api/thumb/abc123?size=1600")
+      expect(r.setImage).toHaveBeenCalled()
+      alertSpy.mockRestore()
+      vi.unstubAllGlobals()
+    })
+
+    it("降噪图解码失败：与 !ok 同路径 alert、关闭降噪并还原", async () => {
+      const imageUrls: string[] = []
+      blobRejectingImage(imageUrls)
+      stubUrl()
+      vi.stubGlobal("fetch", lutsAwareFetch())
+      const alertSpy = vi.spyOn(window, "alert").mockImplementation(() => {})
+      const w = mount(FilterPreviewView)
+      await flushPromises()
+      const panel = await openAdjustPanel(w)
+
+      panel.vm.$emit("update:denoise", { ...DENOISE_ON })
+      await flushPromises()
+
+      expect(alertSpy).toHaveBeenCalledWith("降噪图片加载失败，已恢复原图")
+      expect(panel.props("denoise").enabled).toBe(false)
+      expect(imageUrls.at(-1)).toBe("/api/thumb/abc123?size=1600")
+      alertSpy.mockRestore()
+      vi.unstubAllGlobals()
+    })
+
+    it("降噪加载途中卸载：短路挂起回调，不弹假 alert、卸载后不换纹理", async () => {
+      const imageUrls: string[] = []
+      recordingImage(imageUrls)
+      stubUrl()
+      vi.stubGlobal("fetch", lutsAwareFetch())
+      const alertSpy = vi.spyOn(window, "alert").mockImplementation(() => {})
+      const w = mount(FilterPreviewView)
+      await flushPromises()
+      const r = instances()[0]
+      const setImageAtMount = r.setImage.mock.calls.length
+      const panel = await openAdjustPanel(w)
+
+      panel.vm.$emit("update:denoise", { ...DENOISE_ON })
+      w.unmount()
+      await flushPromises()
+      await flushPromises()
+
+      expect(alertSpy).not.toHaveBeenCalled()
+      expect(r.setImage).toHaveBeenCalledTimes(setImageAtMount)
+      alertSpy.mockRestore()
+      vi.unstubAllGlobals()
+    })
+
+    it("缓存命中省略 X-Rel-Noise 头时保留已学值，低噪声提示不被清空", async () => {
+      const imageUrls: string[] = []
+      recordingImage(imageUrls)
+      stubUrl()
+      let denoiseCount = 0
+      const fetchFn = customImageFetch((url) => {
+        if (String(url).includes("/denoise")) denoiseCount += 1
+        // 首次缓存未命中带头；之后命中无头
+        return okImageResponse(denoiseCount <= 1 ? "0.004" : null)
+      })
+      vi.stubGlobal("fetch", fetchFn)
+      const w = mount(FilterPreviewView)
+      await flushPromises()
+      const panel = await openAdjustPanel(w)
+
+      panel.vm.$emit("update:denoise", { ...DENOISE_ON })
+      await flushPromises()
+      expect(panel.props("relNoiseHint")).toBe(true)
+
+      panel.vm.$emit("denoise-strength-commit")
+      await flushPromises()
+      // 第二次响应无头：已学 0.004 保留，提示仍在
+      expect(panel.props("relNoiseHint")).toBe(true)
+      vi.unstubAllGlobals()
+    })
+
+    it("R4 按住看原图：降噪激活时临时换非降噪纹理，松开重新加载当前降噪源", async () => {
+      const imageUrls: string[] = []
+      recordingImage(imageUrls)
+      stubUrl()
+      const fetchFn = lutsAwareFetch()
+      vi.stubGlobal("fetch", fetchFn)
+      const w = mount(FilterPreviewView)
+      await flushPromises()
+      const r = instances()[0]
+      const panel = await openAdjustPanel(w)
+      panel.vm.$emit("update:denoise", { ...DENOISE_ON })
+      await flushPromises()
+      const holdBtn = w.findAll("button").find((b) => b.text().includes("按住看原图"))!
+      r.setImage.mockClear()
+      fetchFn.mockClear()
+      imageUrls.length = 0
+
+      await holdBtn.trigger("pointerdown")
+      await flushPromises()
+      // fit 档非降噪源即 thumb1600 直链；shader 同步绕过仍 render(0)
+      expect(imageUrls).toContain("/api/thumb/abc123?size=1600")
+      expect(r.setImage).toHaveBeenCalledTimes(1)
+      expect(r.render).toHaveBeenLastCalledWith(0)
+
+      fetchFn.mockClear()
+      await holdBtn.trigger("pointerup")
+      await flushPromises()
+      // 松开重新加载当前降噪源恢复画面
+      expect(imageFetchUrls(fetchFn)).toEqual([denoiseUrl(0.5, "1600")])
+      expect(r.setImage).toHaveBeenCalledTimes(2)
+      vi.unstubAllGlobals()
+    })
+
+    it("R4 100% 档按住看原图：临时换 fullSizeImageUrl 非降噪源，松开恢复 denoise full", async () => {
+      const imageUrls: string[] = []
+      recordingImage(imageUrls)
+      stubUrl()
+      const fetchFn = lutsAwareFetch()
+      vi.stubGlobal("fetch", fetchFn)
+      const w = mount(FilterPreviewView)
+      await flushPromises()
+      const panel = await openAdjustPanel(w)
+      panel.vm.$emit("update:denoise", { ...DENOISE_ON })
+      await flushPromises()
+      // 进 100% 档：当前纹理为 denoise full
+      await w.get('[data-test="preview-tier"]').trigger("click")
+      await flushPromises()
+
+      const holdBtn = w.findAll("button").find((b) => b.text().includes("按住看原图"))!
+      fetchFn.mockClear()
+      await holdBtn.trigger("pointerdown")
+      await flushPromises()
+      // full 档非降噪源走 fullSizeImageUrl（普通格式即 /api/image/1）
+      expect(imageFetchUrls(fetchFn)).toEqual(["/api/image/1"])
+
+      fetchFn.mockClear()
+      await holdBtn.trigger("pointerup")
+      await flushPromises()
+      expect(imageFetchUrls(fetchFn)).toEqual([denoiseUrl(0.5, "full")])
+      vi.unstubAllGlobals()
+    })
+
+    it("R5 适屏档降噪导出：纹理取 denoise full，injectExif 源字节单独拉原始 URL", async () => {
+      const imageUrls: string[] = []
+      recordingImage(imageUrls)
+      stubUrl()
+      stubBlobArrayBuffer()
+      const fetchFn = lutsAwareFetch()
+      vi.stubGlobal("fetch", fetchFn)
+      const w = mount(FilterPreviewView)
+      await flushPromises()
+      const panel = await openAdjustPanel(w)
+      panel.vm.$emit("update:denoise", { ...DENOISE_ON })
+      await flushPromises()
+      fetchFn.mockClear()
+
+      const dl = w.findAll("button").find((b) => b.text().includes("原尺寸"))!
+      await dl.trigger("click")
+      await flushPromises()
+
+      const urls = imageFetchUrls(fetchFn)
+      expect(urls[0]).toBe(denoiseUrl(0.5, "full"))
+      // EXIF 回注单独一次原始字节请求，且只有一次
+      expect(urls.filter((u) => u === "/api/image/1")).toHaveLength(1)
+      vi.unstubAllGlobals()
+    })
+
+    it("R5 100% 档降噪导出复用档位字节，仅新增一次原始 EXIF 请求", async () => {
+      const imageUrls: string[] = []
+      recordingImage(imageUrls)
+      stubUrl()
+      stubBlobArrayBuffer()
+      const fetchFn = lutsAwareFetch()
+      vi.stubGlobal("fetch", fetchFn)
+      const w = mount(FilterPreviewView)
+      await flushPromises()
+      const panel = await openAdjustPanel(w)
+      panel.vm.$emit("update:denoise", { ...DENOISE_ON })
+      await flushPromises()
+      // 进 100% 档：denoise full 字节被缓存
+      await w.get('[data-test="preview-tier"]').trigger("click")
+      await flushPromises()
+      fetchFn.mockClear()
+
+      const dl = w.findAll("button").find((b) => b.text().includes("原尺寸"))!
+      await dl.trigger("click")
+      await flushPromises()
+
+      // 纹理零新增请求，仅 EXIF 回注拉一次原始字节
+      expect(imageFetchUrls(fetchFn)).toEqual(["/api/image/1"])
+      vi.unstubAllGlobals()
+    })
+
+    it("全部复位联动关闭降噪并重载非降噪源", async () => {
+      const imageUrls: string[] = []
+      recordingImage(imageUrls)
+      stubUrl()
+      const fetchFn = lutsAwareFetch()
+      vi.stubGlobal("fetch", fetchFn)
+      const w = mount(FilterPreviewView)
+      await flushPromises()
+      const panel = await openAdjustPanel(w)
+      panel.vm.$emit("update:denoise", { ...DENOISE_ON })
+      await flushPromises()
+      expect(panel.props("denoise").enabled).toBe(true)
+      imageUrls.length = 0
+
+      await w.get('[data-test="reset-all"]').trigger("click")
+      await flushPromises()
+
+      expect(panel.props("denoise").enabled).toBe(false)
+      expect(imageUrls.at(-1)).toBe("/api/thumb/abc123?size=1600")
+      vi.unstubAllGlobals()
+    })
   })
 })

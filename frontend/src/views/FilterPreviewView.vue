@@ -63,10 +63,15 @@
             <AdjustPanel
               :model-value="adjustParams"
               :dirty="dirty"
+              :denoise="denoise"
+              :available-strategies="isLocal ? [] : ['chroma']"
+              :rel-noise-hint="relNoiseHint"
               @update:modelValue="onAdjustUpdate"
               @reset-field="onResetField"
               @reset-group="onResetGroup"
               @reset-all="onResetAll"
+              @update:denoise="onDenoiseUpdate"
+              @denoise-strength-commit="onDenoiseStrengthCommit"
             />
             <CurveEditor
               :curves="curves"
@@ -135,6 +140,10 @@
           />
         </div>
         <div v-if="fallbackMsg" class="fp-fallback">{{ fallbackMsg }}</div>
+        <!-- 降噪图源切换中的非阻塞角标：保留旧画面，不挂起交互 -->
+        <div v-if="sourceLoading" class="fp-source-loading" data-test="source-loading">
+          降噪图加载中...
+        </div>
         <div v-if="isLocal && !rendererReady && !fallbackMsg" class="fp-fallback">
           从上方"选择本地图片"按钮选一张照片，或直接把图片拖到页面（多张时只打开第一张），纯前端处理，不上传服务器
         </div>
@@ -272,9 +281,15 @@ import { parseCube } from "../lib/lutParser"
 import type { LutData } from "../lib/lutParser"
 import { injectExif } from "../lib/exif"
 import {
+  editorSourceUrl,
   fullSizeImageUrl,
   supportsFullSizeExport,
 } from "../lib/adjustments/editorUrls"
+import {
+  isDenoiseActive,
+  isLowRelNoise,
+  type DenoiseState,
+} from "../lib/adjustments/denoise"
 
 const route = useRoute()
 const isLocal = route.query.local === "1"
@@ -283,6 +298,8 @@ const isRaw = route.query.raw === "1"
 const sha1 = String(route.query.sha1 ?? "")
 const name = ref(String(route.query.name ?? ""))
 const imageId = route.query.image_id ? Number(route.query.image_id) : null
+// 适屏档缩略图源：降噪关闭时 editorSourceUrl 原样返回该 URL（与历史行为逐字相等）
+const thumb1600Url = `/api/thumb/${sha1}?size=1600`
 
 const canvasEl = ref<HTMLCanvasElement | null>(null)
 const stageEl = ref<HTMLElement | null>(null)
@@ -311,6 +328,10 @@ const {
   resetAll: resetAdjustments,
   resetChannel,
   resetGeometry,
+  denoise,
+  setDenoiseEnabled,
+  setDenoiseStrength,
+  resetDenoise,
 } = useAdjustments()
 const histogram = ref<Histogram | null>(null)
 let histogramTimer: number | null = null
@@ -519,6 +540,12 @@ const previewTier = ref<"fit" | "full">("fit")
 const tierLoading = ref(false)
 const fullSizeImg = ref<HTMLImageElement | null>(null)
 const fullSizeBytes = ref<ArrayBuffer | null>(null)
+// 降噪图源切换的非阻塞加载态：加载中保留旧画面，仅给角标指示，不挂起交互
+const sourceLoading = ref(false)
+/** 本会话从 X-Rel-Noise 头学到的相对噪声值；缓存命中无头时保留已学值，不清空 */
+const learnedRelNoise = ref<number | null>(null)
+/** 低噪声提示：阈值口径与后端 config.py relnoise_hint_threshold 默认值对齐 */
+const relNoiseHint = computed(() => isLowRelNoise(learnedRelNoise.value))
 const panX = ref(0)
 const panY = ref(0)
 /** 图库模式 + 有 imageId + 格式受支持（RAW 由 /render 兜底，HEIC 等隐藏） */
@@ -535,10 +562,14 @@ async function switchToFull(): Promise<void> {
   if (imageId === null) return
   tierLoading.value = true
   try {
-    // fetch 字节 → object URL 解码：同时保留字节供全尺寸导出复用，不重复请求
-    const res = await fetch(fullSizeImageUrl(imageId, isRaw))
+    // fetch 字节 → object URL 解码：同时保留字节供全尺寸导出复用，不重复请求。
+    // 降噪开启时 URL 收口到 denoise full 端点，关闭时与历史 fullSizeImageUrl 逐字相等
+    const res = await fetch(
+      editorSourceUrl({ imageId, isRaw, denoise: denoise.value, size: "full", thumb1600Url }),
+    )
     if (cancelled) return
     if (!res.ok) throw new Error(`fetch failed: ${res.status}`)
+    noteRelNoiseHeader(res)
     const bytes = await res.arrayBuffer()
     if (cancelled) return
     const objectUrl = URL.createObjectURL(new Blob([bytes]))
@@ -596,6 +627,130 @@ async function switchToFit(): Promise<void> {
 function toggleTier(): void {
   if (previewTier.value === "fit") void switchToFull()
   else void switchToFit()
+}
+
+// ---- 降噪图源切换：editorSourceUrl 收口，fetch 读 X-Rel-Noise，失败自动回退 ----
+/** 图源加载代次：快速连续切换时仅最新代次可落地，旧代次回调静默短路，避免旧图覆盖新图 */
+let sourceLoadToken = 0
+
+/** 按当前 denoise 状态与档位计算图源 URL（降噪关闭时与历史 URL 逐字相等） */
+function sourceUrl(size: "1600" | "full"): string {
+  return editorSourceUrl({
+    imageId: imageId ?? 0,
+    isRaw,
+    denoise: denoise.value,
+    size,
+    thumb1600Url,
+  })
+}
+
+/**
+ * 读降噪响应的 X-Rel-Noise 头更新本会话已学值。
+ * 仅缓存未命中时后端返回该头；无头（null/undefined）时保留已学值，绝不清空。
+ */
+function noteRelNoiseHeader(res: Response): void {
+  const raw = res.headers?.get?.("x-rel-noise")
+  if (raw === null || raw === undefined) return
+  const value = Number(raw)
+  if (Number.isFinite(value)) learnedRelNoise.value = value
+}
+
+/**
+ * 走 fetch 的图源（降噪 1600/full、reload 路径的 full）：字节 → objectURL 解码 →
+ * 立即回收 URL，同时保留字节供 fullSizeBytes 复用，并顺带读取 relNoise 头。
+ */
+async function fetchSourceImage(
+  url: string,
+): Promise<{ img: HTMLImageElement; bytes: ArrayBuffer }> {
+  const res = await fetch(url)
+  if (!res.ok) throw new Error(`fetch failed: ${res.status}`)
+  noteRelNoiseHeader(res)
+  const bytes = await res.arrayBuffer()
+  const objectUrl = URL.createObjectURL(new Blob([bytes]))
+  try {
+    const img = await loadImage(objectUrl)
+    return { img, bytes }
+  } finally {
+    URL.revokeObjectURL(objectUrl)
+  }
+}
+
+/**
+ * 按当前 denoise + previewTier 加载并落地图源：
+ * - fit 源（lastImg）任何档位都刷新，保证 switchToFit/renderThumbs/按住看原图拿到同态图源；
+ *   非降噪走与挂载一致的直接 loadImage，降噪走 fetch 字节链路（读 relNoise 头）
+ * - full 源仅 100% 档加载，同步刷新 fullSizeImg/fullSizeBytes 供预览与导出复用
+ * 代次/卸载失效时静默返回，不碰渲染器。
+ */
+async function applySources(token: number): Promise<void> {
+  if (!renderer || imageId === null) return
+  const active = isDenoiseActive(denoise.value)
+
+  const fitImg = active
+    ? (await fetchSourceImage(sourceUrl("1600"))).img
+    : await loadImage(thumb1600Url)
+  if (cancelled || token !== sourceLoadToken || !renderer) return
+  lastImg = fitImg
+  if (previewTier.value === "fit") {
+    renderer.setImage(fitImg)
+    renderer.render(currentMix)
+    fitCanvas()
+  }
+
+  if (previewTier.value === "full") {
+    const { img, bytes } = await fetchSourceImage(sourceUrl("full"))
+    if (cancelled || token !== sourceLoadToken || !renderer) return
+    fullSizeImg.value = img
+    fullSizeBytes.value = bytes
+    renderer.setImage(img)
+    renderer.render(currentMix)
+    fitCanvas()
+  }
+}
+
+/**
+ * 降噪开关/松手 commit/全部复位后的图源重载。失败按 spec §12 降级：
+ * alert 中文提示 → 关闭降噪 → 重新加载非降噪源还原画面，不停留在破图。
+ */
+async function reloadSourceImage(): Promise<void> {
+  if (!renderer || imageId === null || downloadingOriginal.value) return
+  const token = ++sourceLoadToken
+  sourceLoading.value = true
+  try {
+    await applySources(token)
+  } catch (err) {
+    // 卸载或已被更新代次取代：不弹假 alert、不改状态
+    if (cancelled || token !== sourceLoadToken) return
+    console.warn(err)
+    window.alert("降噪图片加载失败，已恢复原图")
+    setDenoiseEnabled(false)
+    try {
+      await applySources(token)
+    } catch (recoverErr) {
+      if (!cancelled && token === sourceLoadToken) {
+        console.warn("source recover failed", recoverErr)
+      }
+    }
+  } finally {
+    if (token === sourceLoadToken && !cancelled) sourceLoading.value = false
+  }
+}
+
+/** AdjustPanel update:denoise：enabled 翻转立即换源；仅 strength 变化（拖动 input）不请求 */
+function onDenoiseUpdate(next: DenoiseState): void {
+  const enabledChanged = next.enabled !== denoise.value.enabled
+  if (next.strategy !== denoise.value.strategy) {
+    denoise.value = { ...denoise.value, strategy: next.strategy }
+  }
+  // 走 composable setter：enabled 原样落地，strength 内部量化吸附到 5 档
+  setDenoiseEnabled(next.enabled)
+  setDenoiseStrength(next.strength)
+  if (enabledChanged) void reloadSourceImage()
+}
+
+/** 滑块松手/双击的无 payload commit 信号：此刻才发起图源请求（松手防抖） */
+function onDenoiseStrengthCommit(): void {
+  void reloadSourceImage()
 }
 
 // 100% 档平移（jsdom 无真实布局，只保证绑定不报错；真机效果留给人工冒烟）
@@ -720,11 +875,15 @@ function onResetGroup(key: AdjustmentGroupDef["key"]): void {
   applyAdjustments()
 }
 function onResetAll(): void {
+  const wasDenoiseActive = isDenoiseActive(denoise.value)
   resetAdjustments()
+  // resetAdjustments 内部已联动复位降噪，这里显式再钉一次契约；开启过则重载非降噪源
+  resetDenoise()
   renderer?.setCurve(identityCurveLut())
   // resetAdjustments 已把 composable 的 geometry 复位，按当前编辑状态同步帧态
   syncGeometryFrame()
   applyAdjustments()
+  if (wasDenoiseActive) void reloadSourceImage()
 }
 
 function onCurvesUpdate(next: CurveSet): void {
@@ -798,6 +957,11 @@ function onGeometryReset(): void {
   applyGeometry()
 }
 
+/** 按住手势是否在进行中：异步纹理加载回来时据此判断是否仍可落地 */
+let holdActive = false
+/** 按住期间纹理是否真的换到了非降噪源（加载未完成则为 false，松开无需恢复纹理） */
+let holdTextureSwapped = false
+
 function holdStart() {
   if (!renderer) return
   heldMix = currentMix
@@ -807,15 +971,62 @@ function holdStart() {
   renderer.setAdjustments({ ...DEFAULT_PARAMS })
   renderer.setGeometry({ ...DEFAULT_GEOMETRY })
   renderer.render(0)
+  holdActive = true
+  // R4：降噪激活时额外把纹理临时换回非降噪源；未激活时上面的 shader 绕过即全部逻辑
+  if (isDenoiseActive(denoise.value)) void holdLoadOriginal()
 }
+
+/** 按住期间按当前档位加载非降噪源（fit=thumb1600，full=fullSizeImageUrl），不动缓存引用 */
+async function holdLoadOriginal(): Promise<void> {
+  if (!renderer || imageId === null) return
+  try {
+    const img =
+      previewTier.value === "full"
+        ? (await fetchSourceImage(fullSizeImageUrl(imageId, isRaw))).img
+        : await loadImage(thumb1600Url)
+    // 松开/卸载先于加载完成：放弃落地，纹理本就没换过
+    if (cancelled || !holdActive || !renderer) return
+    renderer.setImage(img)
+    renderer.render(0)
+    holdTextureSwapped = true
+  } catch (err) {
+    // 按住加载失败不打扰：保持当前纹理，松手即恢复
+    if (!cancelled) console.warn("hold source load failed", err)
+  }
+}
+
 function holdEnd() {
   if (heldMix === null || !renderer) return
+  const wasHold = holdActive
+  holdActive = false
   // 完整恢复按住前的曲线、调色参数、几何与 LUT 强度（帧态按编辑状态选）
   renderer.setCurve(buildCurveSetLut(curves.value))
   renderer.setAdjustments(heldParams.value)
   syncGeometryFrame()
   renderer.render(heldMix)
   heldMix = null
+  // R4：仅降噪激活且纹理确实换过时，重新加载当前降噪源恢复画面
+  if (wasHold && holdTextureSwapped) {
+    holdTextureSwapped = false
+    if (isDenoiseActive(denoise.value)) void holdRestoreDenoise()
+  } else {
+    holdTextureSwapped = false
+  }
+}
+
+/** 松开后重新加载当前档位的降噪源并 setImage 恢复 */
+async function holdRestoreDenoise(): Promise<void> {
+  if (!renderer || imageId === null) return
+  try {
+    const size = previewTier.value === "full" ? "full" : "1600"
+    const { img } = await fetchSourceImage(sourceUrl(size))
+    if (cancelled || !renderer) return
+    renderer.setImage(img)
+    renderer.render(currentMix)
+    fitCanvas()
+  } catch (err) {
+    if (!cancelled) console.warn("hold restore failed", err)
+  }
 }
 
 function pick(f: FilterEntry) {
@@ -877,15 +1088,21 @@ async function onDownloadOriginal() {
   if (!supportsFullSizeExport(name.value, isRaw)) return
   downloadingOriginal.value = true
   try {
+    // R5：降噪开启时纹理源是 denoise full 端点（重编码 JPEG 不带 EXIF）；
+    // 关闭时 editorSourceUrl 与 fullSizeImageUrl 逐字相等，链路保持原样
+    const denoiseOn = isDenoiseActive(denoise.value)
     let sourceBytes: ArrayBuffer
     // 已在 100% 档：直接复用档位加载时保留的字节与解码图，零重复请求
     if (previewTier.value === "full" && fullSizeImg.value && fullSizeBytes.value) {
       sourceBytes = fullSizeBytes.value
     } else {
-      // RAW 走 /render 全尺寸 JPEG，普通可显示格式走 /api/image/{id} 原字节
-      const res = await fetch(fullSizeImageUrl(imageId, isRaw))
+      // 降噪开=denoise full 端点；关=RAW /render 或 /api/image/{id} 原字节
+      const res = await fetch(
+        editorSourceUrl({ imageId, isRaw, denoise: denoise.value, size: "full", thumb1600Url }),
+      )
       if (cancelled) return
       if (!res.ok) throw new Error(`fetch failed: ${res.status}`)
+      noteRelNoiseHeader(res)
       sourceBytes = await res.arrayBuffer()
       if (cancelled) return
       const objectUrl = URL.createObjectURL(new Blob([sourceBytes]))
@@ -900,6 +1117,16 @@ async function onDownloadOriginal() {
       }
     }
     if (cancelled) return
+    // R5：降噪产物是重编码 JPEG、不带 EXIF——开启时单独拉一次原始字节供 injectExif
+    // 回注（immutable 缓存，仅降噪开启时付这次请求）；关闭时 exifBytes===sourceBytes，逐字不变
+    let exifBytes: ArrayBuffer = sourceBytes
+    if (denoiseOn) {
+      const exifRes = await fetch(fullSizeImageUrl(imageId, isRaw))
+      if (cancelled) return
+      if (!exifRes.ok) throw new Error(`fetch failed: ${exifRes.status}`)
+      exifBytes = await exifRes.arrayBuffer()
+      if (cancelled) return
+    }
     // 导出帧：完整几何（含 crop）应用到全尺寸源，backing 钉到裁剪后像素
     renderer.setExportGeometry(geometry.value)
     renderer.render(currentMix)
@@ -907,9 +1134,10 @@ async function onDownloadOriginal() {
     if (cancelled) return
     const canvasBytes = await outBlob.arrayBuffer()
     if (cancelled) return
-    // 原图字节在手：导出时保留原图 EXIF（无 EXIF 的格式 injectExif 会自动原样返回）
+    // EXIF 从原始源字节回注（降噪关闭时 exifBytes 即 sourceBytes，与历史行为一致；
+    // 无 EXIF 的格式 injectExif 会自动原样返回）
     const merged = new Blob(
-      [injectExif(new Uint8Array(sourceBytes), new Uint8Array(canvasBytes))],
+      [injectExif(new Uint8Array(exifBytes), new Uint8Array(canvasBytes))],
       { type: "image/jpeg" },
     )
     triggerDownload(merged, `${activeId.value ?? "original"}-full`)
@@ -1018,9 +1246,18 @@ onMounted(async () => {
     stageResizeObserver.observe(stageEl.value)
   }
   // 2. gallery 模式：加载 1600 缩略图。本地模式：等用户选图（onPickLocal）。
+  // 挂载时降噪默认关闭，editorSourceUrl 原样返回 thumb1600Url（回归保护）
   if (!isLocal) {
     try {
-      const img = await loadImage(`/api/thumb/${sha1}?size=1600`)
+      const img = await loadImage(
+        editorSourceUrl({
+          imageId: imageId ?? 0,
+          isRaw,
+          denoise: denoise.value,
+          size: "1600",
+          thumb1600Url,
+        }),
+      )
       if (cancelled) return
       lastImg = img
       renderer!.setImage(img)
@@ -1243,6 +1480,13 @@ async function renderThumbs() {
 .fp-tier-btn:disabled { opacity: 0.5; cursor: default; }
 .fp-fallback {
   position: absolute; padding: 24px; color: #f87171; text-align: center;
+}
+/* 降噪图源加载角标：非阻塞，旧画面保留到新纹理落地 */
+.fp-source-loading {
+  position: absolute; top: 12px; right: 12px; z-index: 10;
+  padding: 4px 10px; border-radius: 6px;
+  background: rgba(59, 130, 246, 0.18); border: 1px solid #3b82f6;
+  color: #93c5fd; font-size: 12px; pointer-events: none;
 }
 .fp-controls {
   display: flex; gap: 16px; align-items: center;

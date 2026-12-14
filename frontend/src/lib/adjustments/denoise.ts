@@ -37,3 +37,21 @@ export function quantizeStrength(raw: number): number {
 export function isDenoiseActive(d: DenoiseState | null | undefined): boolean {
   return !!d && d.enabled && d.strength > 0
 }
+
+/**
+ * “噪声很低”提示阈值，口径对齐后端 config.py [denoise].relnoise_hint_threshold
+ * 默认值（backend/src/myphoto/core/config.py），后端无下发端点，前端钉同值。
+ */
+export const REL_NOISE_HINT_THRESHOLD = 0.01
+
+/**
+ * relNoise 低于阈值时提示“噪声很低”；严格小于，等于阈值不提示。
+ * null/undefined（端点缓存命中省略 X-Rel-Noise 头）返回 false，
+ * 视图层据此保留本会话已学到的值而不是清空。
+ */
+export function isLowRelNoise(
+  relNoise: number | null | undefined,
+  threshold: number = REL_NOISE_HINT_THRESHOLD,
+): boolean {
+  return relNoise !== null && relNoise !== undefined && relNoise < threshold
+}

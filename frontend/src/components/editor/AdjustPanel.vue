@@ -114,7 +114,6 @@ import {
   type AdjustmentParams,
 } from "../../lib/adjustments/types"
 import {
-  createDefaultDenoise,
   DEFAULT_DENOISE_STRENGTH,
   type DenoiseState,
   type DenoiseStrategy,
@@ -124,16 +123,14 @@ const props = withDefaults(
   defineProps<{
     modelValue: AdjustmentParams
     dirty?: boolean
-    // 语义上必填：Task 4 的父视图会始终传入。声明为可选+默认值，是为了在接线前
-    // （本任务不能改 FilterPreviewView.vue）保持 vue-tsc 全量绿，默认即关闭态
-    denoise?: DenoiseState
+    // 必填：唯一消费方 FilterPreviewView 始终传入 composable 的 denoise 状态
+    denoise: DenoiseState
     availableStrategies?: string[]
     relNoiseHint?: boolean
   }>(),
   // Boolean prop 缺省默认是 false，这里显式钉成 undefined，让缺省回退到标量判定
   {
     dirty: undefined,
-    denoise: () => createDefaultDenoise(),
     availableStrategies: () => ["chroma"],
     relNoiseHint: false,
   },

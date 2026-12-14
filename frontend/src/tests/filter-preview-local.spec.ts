@@ -239,4 +239,39 @@ describe("FilterPreviewView 本地模式", () => {
     await flushPromises()
     expect(r.precomputeClarity).toHaveBeenCalledTimes(1)
   })
+
+  it("本地模式不渲染降噪区块，整个生命周期无 denoise 请求（R2）", async () => {
+    // 记录所有 Image 直链，证明本地图源只有 blob: objectURL，永不出现 /denoise
+    const imageUrls: string[] = []
+    vi.stubGlobal("Image", class {
+      onload: (() => void) | null = null
+      set src(url: string) {
+        imageUrls.push(url)
+        queueMicrotask(() => {
+          ;(this as unknown as { width: number }).width = 1600
+          ;(this as unknown as { height: number }).height = 1000
+          this.onload?.()
+        })
+      }
+    })
+    const w = mount(FilterPreviewView)
+    await flushPromises()
+    await w.element.dispatchEvent(dropEvent([imageFile("denoise-local.jpg", [1, 2])]))
+    await flushPromises()
+
+    // 进调整 tab 挂载 AdjustPanel
+    await w.findAll('[data-test="side-tab"]')[1].trigger("click")
+    await flushPromises()
+    const panel = w.findComponent({ name: "AdjustPanel" })
+    expect(panel.props("availableStrategies")).toEqual([])
+    expect(w.find("[data-testid=denoise-block]").exists()).toBe(false)
+    // 面板内只有 15 条调色滑块，无降噪滑块（视图底部的全局强度滑块不计入）
+    expect(panel.findAll('input[type="range"]')).toHaveLength(15)
+
+    const fetchMock = globalThis.fetch as unknown as ReturnType<typeof vi.fn>
+    const fetchUrls = fetchMock.mock.calls.map((c) => String(c[0]))
+    expect(fetchUrls.some((u) => u.includes("/denoise"))).toBe(false)
+    expect(imageUrls.some((u) => u.includes("/denoise"))).toBe(false)
+    vi.unstubAllGlobals()
+  })
 })

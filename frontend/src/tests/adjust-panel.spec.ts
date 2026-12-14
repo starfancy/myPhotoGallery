@@ -20,7 +20,7 @@ function mountPanel(p: MountPanelOptions = {}) {
   const wrapper = mount(AdjustPanel, {
     props: {
       modelValue: model,
-      // 降噪为必填 prop，既有不传 denoise 的用例回退到默认关闭状态
+      // denoise 是必填 prop：未显式传入的用例统一给默认关闭状态
       denoise: denoise ?? createDefaultDenoise(),
       ...(strategies !== undefined ? { availableStrategies: strategies } : {}),
       ...(relNoiseHint !== undefined ? { relNoiseHint } : {}),
@@ -34,7 +34,7 @@ function mountPanel(p: MountPanelOptions = {}) {
 }
 
 describe("AdjustPanel", () => {
-  it("renders four groups with all fifteen labeled sliders", () => {
+  it("renders four groups with all sixteen labeled sliders", () => {
     const w = mountPanel()
     expect(w.text()).toContain("光效")
     expect(w.text()).toContain("颜色")
