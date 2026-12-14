@@ -7,6 +7,7 @@ import {
   type CurveSet,
 } from "../lib/adjustments/curve"
 import { DEFAULT_GEOMETRY, type GeometryState } from "../lib/adjustments/geometry"
+import { createDefaultDenoise } from "../lib/adjustments/denoise"
 
 describe("useAdjustments", () => {
   beforeEach(() => {
@@ -181,5 +182,33 @@ describe("useAdjustments", () => {
     expect(a.params.value.vignetteMidpoint).toBe(0)
     expect(a.params.value.grainAmount).toBe(0)
     expect(a.params.value.exposure).toBe(1) // 光效组不受影响
+  })
+
+  it("denoise 默认关闭且不影响 dirty，开启后 dirty=true", () => {
+    const a = useAdjustments()
+    expect(a.denoise.value.enabled).toBe(false)
+    expect(a.dirty.value).toBe(false)
+    a.setDenoiseEnabled(true)
+    expect(a.denoise.value.enabled).toBe(true)
+    expect(a.dirty.value).toBe(true)
+  })
+
+  it("setDenoiseStrength 量化到 5 档", () => {
+    const a = useAdjustments()
+    a.setDenoiseStrength(0.62)
+    expect(a.denoise.value.strength).toBe(0.5)
+    a.setDenoiseStrength(0.9)
+    expect(a.denoise.value.strength).toBe(1)
+  })
+
+  it("resetAll 与 resetDenoise 都能复位降噪状态", () => {
+    const a = useAdjustments()
+    a.setDenoiseEnabled(true)
+    a.setDenoiseStrength(1)
+    a.resetDenoise()
+    expect(a.denoise.value).toEqual(createDefaultDenoise())
+    a.setDenoiseEnabled(true)
+    a.resetAll()
+    expect(a.denoise.value.enabled).toBe(false)
   })
 })

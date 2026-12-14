@@ -24,6 +24,11 @@ import {
   isDefaultGeometry,
   type GeometryState,
 } from "./geometry"
+import {
+  createDefaultDenoise,
+  quantizeStrength,
+  type DenoiseState,
+} from "./denoise"
 
 export function useAdjustments() {
   const params = ref<AdjustmentParams>({ ...DEFAULT_PARAMS })
@@ -33,11 +38,14 @@ export function useAdjustments() {
     rotation: DEFAULT_GEOMETRY.rotation,
     crop: DEFAULT_GEOMETRY.crop,
   })
+  // 降噪是后端预处理图源，独立于 15 槽 shader 参数，不进 ADJUSTMENT_FIELDS
+  const denoise = ref<DenoiseState>(createDefaultDenoise())
   const dirty = computed(
     () =>
       ADJUSTMENT_FIELDS.some((f) => params.value[f] !== 0) ||
       !isDefaultCurveSet(curves.value) ||
-      !isDefaultGeometry(geometry.value),
+      !isDefaultGeometry(geometry.value) ||
+      denoise.value.enabled,
   )
 
   let frameId: number | null = null
@@ -80,10 +88,25 @@ export function useAdjustments() {
     }
   }
 
+  /** 降噪单独复位，不影响滑块参数、曲线与几何。 */
+  function resetDenoise(): void {
+    denoise.value = createDefaultDenoise()
+  }
+
+  function setDenoiseEnabled(enabled: boolean): void {
+    denoise.value = { ...denoise.value, enabled }
+  }
+
+  /** 强度写入前量化吸附到 5 档并钳制越界。 */
+  function setDenoiseStrength(raw: number): void {
+    denoise.value = { ...denoise.value, strength: quantizeStrength(raw) }
+  }
+
   function resetAll(): void {
     params.value = { ...DEFAULT_PARAMS }
     curves.value = createDefaultCurveSet()
     geometry.value = { ...DEFAULT_GEOMETRY }
+    denoise.value = createDefaultDenoise()
   }
 
   /** 按住看原图等场景临时整体替换参数（恢复时由调用方自行保存旧值）。 */
@@ -103,6 +126,10 @@ export function useAdjustments() {
     resetChannel,
     resetCurves,
     resetGeometry,
+    denoise,
+    setDenoiseEnabled,
+    setDenoiseStrength,
+    resetDenoise,
     replaceParams,
   }
 }
