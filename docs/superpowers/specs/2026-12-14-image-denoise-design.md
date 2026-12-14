@@ -84,6 +84,8 @@ chroma 在适屏档（1600 长边，约 1.7MP）预计亚秒~2 秒，配合松�
 - U/V 通道：`cv2.fastNlMeansDenoisingColored` 取色度分量，强力（hColor=12）
 - 合并后转回 RGB
 
+**已知取舍（2026-12 复核，cv2 5.0.0 实测）：** `fastNlMeansDenoisingColored` 内部会先做 BGR→CIELAB 转换，在 CIELAB 内以 h 处理 L、以 hColor 处理 ab 再转回；本引擎喂入的是 YUV 数组，故这一步属色彩空间近似，而非真正的 U/V 独立降噪——第一强度参数 h_luma 会部分影响输出 1/2 通道（实测 h_luma 5→20 时色度输出约 7 个灰度级位移），且存在轻微的 Y→色度泄漏。输出始终为合法图像，六样品目视验证已接受该近似；更干净的逐通道 U/V `fastNlMeansDenoising` 改造作为 fast-follow 跟踪。
+
 强度 `strength∈[0,1]` 线性映射到 NL-means 的 h 参数（原型常量，3060 机标定只改常量）：
 
 | strength | h_luma(Y) | h_color(UV) | 说明 |
