@@ -90,15 +90,18 @@ class ThumbnailGenerator:
         返回 (缓存路径, 引擎结果)：新渲染带回 DenoiseResult（供响应头取
         rel_noise/applied）；缓存命中无引擎结果，第二位按契约为 None。
         """
-        from myphoto.services.denoiser import strength_tag
+        from myphoto.services.denoiser import quantize_strength, strength_tag
+        # 强度先量化到 5 档，路径与锁键共用此值：同档不同原始强度（如 0.49/0.51
+        # 都落到 0.5）必须同文件同锁，否则并发首请求会各自渲染、重复写同一 JPEG
+        strength_q = quantize_strength(req.strength)
         size_tag = "1600" if req.size == 1600 else "full"
         out = self.denoise_cache_path(
-            sha1, req.strategy, size_tag, strength_tag(req.strength),
+            sha1, req.strategy, size_tag, strength_tag(strength_q),
         )
         if out.exists():
             return out, None
         # 锁键含 sha1/strategy/size_tag/strength 四要素：同参数合并、异参数互不阻塞
-        key = f"{sha1}:{req.strategy}:{size_tag}:{req.strength}"
+        key = f"{sha1}:{req.strategy}:{size_tag}:{strength_q}"
         lock = self._denoise_locks.setdefault(key, asyncio.Lock())
         async with lock:
             # 等锁期间可能已被另一个请求渲染完：双检避免重复渲染

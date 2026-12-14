@@ -254,3 +254,17 @@ async def test_ensure_denoise_concurrent_renders_once(tmp_path):
     engine_slots = [r[1] for r in results]
     assert sum(isinstance(r, DenoiseResult) for r in engine_slots) == 1
     assert sum(r is None for r in engine_slots) == 1
+
+
+async def test_ensure_denoise_same_quantized_bucket_shares_lock_and_file(tmp_path):
+    # 0.49 与 0.51 都量化到 0.5 档：同路径同锁，并发只渲染一次
+    gen = ThumbnailGenerator(tmp_path / "cache")
+    d = _FakeDenoiser()
+    results = await asyncio.gather(
+        gen.ensure_denoise("s", "a.jpg", False, DenoiseRequest("chroma", 0.49, 1600), d, 85),
+        gen.ensure_denoise("s", "a.jpg", False, DenoiseRequest("chroma", 0.51, 1600), d, 85),
+    )
+    paths = [r[0] for r in results]
+    assert paths[0] == paths[1]
+    assert paths[0].name == "chroma-1600-s050.jpg"
+    assert d.calls == 1
