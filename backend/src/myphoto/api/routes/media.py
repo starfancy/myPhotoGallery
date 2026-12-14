@@ -11,7 +11,13 @@ from myphoto.api.deps import current_user
 from myphoto.core.errors import AppError
 from myphoto.core.models import GalleryRoot, Image, User
 from myphoto.core.paths import PathTraversalError, resolve_within_root
+from myphoto.imaging.decode import ImageDecodeError
 from myphoto.imaging.thumbnails import ALLOWED_SIZES, ThumbnailError
+from myphoto.services.denoiser import (
+    DenoiseRequest,
+    quantize_strength,
+    strength_tag,
+)
 
 router = APIRouter(prefix="/api", tags=["media"])
 
@@ -170,3 +176,92 @@ async def render_raw_image(
             "ETag": img.sha1,
         },
     )
+
+
+@router.get("/image/{image_id}/denoise")
+async def denoise_image(
+    image_id: int,
+    request: Request,
+    strategy: str = Query("chroma"),
+    strength: float = Query(0.5),
+    size: str = Query("1600"),
+    _user: User = Depends(current_user),
+):
+    """参数化降噪 JPEG（chroma 主力；nafnet 预留门控）。
+
+    结果为源字节 + (strategy, size, 量化强度) 的纯函数，永久缓存。
+    """
+    # 1) 参数校验（原始 strength 校验，量化在路由边界稍后做）
+    if strategy not in ("chroma", "nafnet"):
+        raise AppError("bad_request", 400, "未知降噪策略，仅支持 chroma / nafnet")
+    if not 0.0 <= strength <= 1.0:
+        raise AppError("bad_request", 400, "降噪强度必须在 [0,1] 区间")
+    if size not in ("1600", "full"):
+        raise AppError("bad_request", 400, "size 仅支持 1600 或 full")
+
+    # 2) DB 加载 + 图库鉴权：图片缺失与未授权统一 404，防 id 枚举
+    sm = request.app.state.sessionmaker
+    async with sm() as s:
+        img = await s.get(Image, image_id)
+        if img is None:
+            raise AppError("not_found", 404, "image not found")
+        root = await s.get(GalleryRoot, img.root_id)
+        # 鉴权先于一切业务校验（功能开关、策略可用性等），与 render 路由同链
+        await check_gallery_access(s, _user, root.gallery_id)
+
+    # 3) 业务开关：总开关关闭 → 409（中文用户文案）
+    if not request.app.state.denoise_enabled:
+        raise AppError("strategy_unavailable", 409, "降噪功能已在配置中关闭")
+
+    # 4) NAFNet 仅门控不推理：模型未部署时 409，原因由引擎给出
+    denoiser = request.app.state.denoiser
+    if strategy == "nafnet" and not denoiser.nafnet_available():
+        raise AppError(
+            "strategy_unavailable", 409, denoiser.unavailable_reason("nafnet"),
+        )
+
+    # 5) 源文件定位
+    try:
+        src = resolve_within_root(root.absolute_path, img.relative_path)
+    except PathTraversalError:
+        raise AppError("path_invalid", 400, "invalid path")
+    if not src.exists():
+        raise AppError("not_found", 404, "image not found")
+
+    # 6) 路由边界量化：ETag、缓存路径、锁键自此共用同一个量化值
+    strength_q = quantize_strength(strength)
+    req_size = 1600 if size == "1600" else None
+    req = DenoiseRequest(strategy=strategy, strength=strength_q, size=req_size)
+    quality = 85 if size == "1600" else 92
+
+    gen = request.app.state.thumbnails
+    try:
+        # ensure_denoise 不转译引擎异常：ImageDecodeError 会原样穿过 to_thread，
+        # 与 ThumbnailError 一并在此映射为 500
+        out, result = await gen.ensure_denoise(
+            img.sha1, str(src), bool(img.is_raw), req, denoiser, quality,
+        )
+    except (ThumbnailError, ImageDecodeError) as exc:
+        raise AppError(
+            "internal_error", 500, f"denoise failed: {exc}",
+        ) from exc
+
+    # 7) 响应头：新渲染取引擎结果；缓存命中（result is None）省略 X-Rel-Noise，
+    #    X-Denoise-Applied 由量化强度推导
+    if result is not None:
+        applied = "1" if result.applied else "0"
+        rel_noise = str(result.rel_noise)
+        # FileResponse 从磁盘路径流式发送，PIL 对象取完头字段即可关闭
+        result.image.close()
+    else:
+        applied = "1" if strength_q > 0 else "0"
+        rel_noise = None
+
+    headers = {
+        "Cache-Control": "public, max-age=31536000, immutable",
+        "ETag": f'"{img.sha1}-{strategy}-{size}-{strength_tag(strength_q)}"',
+        "X-Denoise-Applied": applied,
+    }
+    if rel_noise is not None:
+        headers["X-Rel-Noise"] = rel_noise
+    return FileResponse(out, media_type="image/jpeg", headers=headers)

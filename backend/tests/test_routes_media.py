@@ -441,3 +441,122 @@ def test_render_unauthorized_viewer_gets_404_even_for_non_raw(client_two_galleri
     r = c.get(f"/api/image/{img_id_g2}/render")
     assert r.status_code == 404
     assert r.json()["error"]["code"] == "not_found"
+
+
+# ---- 降噪端点 GET /api/image/{id}/denoise ----
+
+
+def _patch_denoiser(monkeypatch, applied=True, rel_noise=0.12):
+    """monkeypatch Denoiser.denoise 类方法：app.state 上的实例随之生效，
+    每次调用返回一张全新的合成 PIL 图与固定 rel_noise。"""
+    from myphoto.services import denoiser as mod
+    from myphoto.services.denoiser import DenoiseResult
+
+    def _fake_denoise(self, source, is_raw, req):
+        img = PILImage.new("RGB", (320, 240), (30, 30, 30))
+        return DenoiseResult(
+            image=img,
+            applied=applied and req.strength > 0,
+            strategy=req.strategy,
+            strength_q=req.strength,
+            rel_noise=rel_noise,
+        )
+
+    monkeypatch.setattr(mod.Denoiser, "denoise", _fake_denoise)
+
+
+def test_denoise_returns_jpeg_with_param_etag_and_headers(env, monkeypatch):
+    c, iid, sha1 = env
+    _patch_denoiser(monkeypatch)
+    r = c.get(
+        f"/api/image/{iid}/denoise",
+        params={"strategy": "chroma", "strength": 0.5, "size": 1600},
+    )
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "image/jpeg"
+    assert "immutable" in r.headers["cache-control"]
+    assert r.headers["etag"] == f'"{sha1}-chroma-1600-s050"'
+    assert r.headers["x-denoise-applied"] == "1"
+    # 全新 tmp_path 首请求必为缓存未命中：X-Rel-Noise 必须存在
+    assert float(r.headers["x-rel-noise"]) == pytest.approx(0.12)
+
+
+def test_denoise_second_request_hits_cache(env, monkeypatch):
+    c, iid, _ = env
+    _patch_denoiser(monkeypatch)
+    url = f"/api/image/{iid}/denoise"
+    q = {"strategy": "chroma", "strength": 0.5, "size": 1600}
+    r1 = c.get(url, params=q)
+    assert r1.status_code == 200
+    r2 = c.get(url, params=q)
+    assert r2.status_code == 200
+    # 缓存命中无引擎结果：X-Rel-Noise 必须省略，applied 由量化强度推导
+    assert "x-rel-noise" not in r2.headers
+    assert r2.headers["x-denoise-applied"] == "1"
+    # 不同 strength → 不同 ETag（不同缓存文件）
+    r3 = c.get(url, params={**q, "strength": 1.0})
+    assert r3.status_code == 200
+    assert r3.headers["etag"].endswith('s100"')
+
+
+def test_denoise_rejects_bad_params_400(env):
+    c, iid, _ = env
+    assert c.get(
+        f"/api/image/{iid}/denoise", params={"strategy": "bogus"},
+    ).status_code == 400
+    assert c.get(
+        f"/api/image/{iid}/denoise", params={"strength": 5},
+    ).status_code == 400
+    assert c.get(
+        f"/api/image/{iid}/denoise", params={"size": 800},
+    ).status_code == 400
+
+
+def test_denoise_nafnet_unavailable_409(env):
+    c, iid, _ = env
+    r = c.get(
+        f"/api/image/{iid}/denoise",
+        params={"strategy": "nafnet", "strength": 0.5, "size": 1600},
+    )
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "strategy_unavailable"
+
+
+def test_denoise_unknown_image_404(env):
+    c, *_ = env
+    r = c.get("/api/image/999999/denoise")
+    assert r.status_code == 404
+    assert r.json()["error"]["code"] == "not_found"
+
+
+def test_denoise_unauthorized_gallery_404(client_two_galleries):
+    # 与文件内其他 viewer 鉴权用例同构：直接用 fixture 的 imgs 映射取 r2 图片，
+    # 普通 JPG 即可——鉴权先于一切业务校验，请求应在鉴权链上以防枚举 404 终止。
+    c, app, g1, _g2, _r1, r2, imgs = client_two_galleries
+    img_id_g2, _sha1 = imgs[r2]
+
+    c.portal.call(_add_viewer_with_galleries, app, "vdn", "vpw", [g1])
+    c.post("/api/auth/logout")
+    assert c.post(
+        "/api/auth/login", json={"username": "vdn", "password": "vpw"},
+    ).status_code == 200
+
+    r = c.get(f"/api/image/{img_id_g2}/denoise")
+    assert r.status_code == 404
+    assert r.json()["error"]["code"] == "not_found"
+
+
+def test_denoise_disabled_returns_409(client_two_galleries, monkeypatch):
+    c, app, *_ = client_two_galleries
+    monkeypatch.setattr(app.state, "denoise_enabled", False)
+    from sqlalchemy import select as _s
+    from myphoto.core.models import Image
+
+    async def _first():
+        async with app.state.sessionmaker() as s:
+            return (await s.execute(_s(Image))).scalars().first().id
+
+    iid = c.portal.call(_first)
+    r = c.get(f"/api/image/{iid}/denoise")
+    assert r.status_code == 409
+    assert r.json()["error"]["code"] == "strategy_unavailable"
