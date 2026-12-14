@@ -190,3 +190,67 @@ async def test_ensure_full_wraps_decode_error_as_thumbnail_error(tmp_path, monke
 
     with pytest.raises(ThumbnailError):
         await gen.ensure_full("rawsha", str(src), is_raw=True)
+
+
+# ---------- 降噪变体缓存（ensure_denoise） ----------
+
+from myphoto.services.denoiser import DenoiseRequest, DenoiseResult
+
+
+class _FakeDenoiser:
+    def __init__(self):
+        self.calls = 0
+
+    def denoise(self, source, is_raw, req):
+        self.calls += 1
+        img = PILImage.new("RGB", (320, 240), (10, 20, 30))
+        return DenoiseResult(
+            image=img, applied=(req.strength > 0), strategy=req.strategy,
+            strength_q=req.strength, rel_noise=0.0,
+        )
+
+
+async def test_denoise_cache_path_layout(tmp_path):
+    gen = ThumbnailGenerator(tmp_path / "cache")
+    p = gen.denoise_cache_path("abcdef1234", "chroma", "1600", "s050")
+    assert p.parts[-4:] == ("ab", "abcdef1234", "denoise", "chroma-1600-s050.jpg")
+
+
+async def test_ensure_denoise_creates_and_caches(tmp_path):
+    gen = ThumbnailGenerator(tmp_path / "cache")
+    d = _FakeDenoiser()
+    req = DenoiseRequest("chroma", 0.5, 1600)
+    p1, r1 = await gen.ensure_denoise("sha1", str(tmp_path / "a.jpg"), False, req, d, 85)
+    p2, r2 = await gen.ensure_denoise("sha1", str(tmp_path / "a.jpg"), False, req, d, 85)
+    assert p1 == p2 and p1.exists()
+    assert d.calls == 1                          # 第二次命中缓存
+    # 首渲染带回引擎结果；缓存命中按契约返回 None（None 不是错误）
+    assert isinstance(r1, DenoiseResult) and r1.applied is True
+    assert r2 is None
+
+
+async def test_ensure_denoise_distinct_params_distinct_files(tmp_path):
+    gen = ThumbnailGenerator(tmp_path / "cache")
+    d = _FakeDenoiser()
+    p_a, _ = await gen.ensure_denoise(
+        "sha1", "a.jpg", False, DenoiseRequest("chroma", 0.5, 1600), d, 85)
+    p_b, _ = await gen.ensure_denoise(
+        "sha1", "a.jpg", False, DenoiseRequest("chroma", 1.0, 1600), d, 85)
+    assert p_a != p_b and d.calls == 2
+
+
+async def test_ensure_denoise_concurrent_renders_once(tmp_path):
+    import asyncio
+    gen = ThumbnailGenerator(tmp_path / "cache")
+    d = _FakeDenoiser()
+    req = DenoiseRequest("chroma", 0.5, 1600)
+    results = await asyncio.gather(
+        gen.ensure_denoise("s", "a.jpg", False, req, d, 85),
+        gen.ensure_denoise("s", "a.jpg", False, req, d, 85),
+    )
+    paths = [r[0] for r in results]
+    assert paths[0] == paths[1] and d.calls == 1
+    # 抢到锁的协程带回引擎结果，双检命中的协程返回 None；谁赢不确定
+    engine_slots = [r[1] for r in results]
+    assert sum(isinstance(r, DenoiseResult) for r in engine_slots) == 1
+    assert sum(r is None for r in engine_slots) == 1
