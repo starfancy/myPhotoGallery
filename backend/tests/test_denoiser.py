@@ -1,6 +1,7 @@
 """降噪引擎纯函数与 chroma-split 单测（合成图，不依赖真实样品/模型）。"""
 import numpy as np
 import pytest
+from PIL import Image as PILImage
 
 from myphoto.services.denoiser import (
     CHROMA_HCOLOR_MAX,
@@ -68,3 +69,68 @@ def test_relative_noise_grows_with_added_gaussian_noise():
     noisy = np.clip(clean + rng.normal(0, 0.05, clean.shape), 0, 1).astype(np.float32)
     assert relative_noise(noisy) > relative_noise(clean)
     assert relative_noise(noisy) > 0.05
+
+
+from myphoto.services.denoiser import (
+    DenoiseRequest,
+    Denoiser,
+    StrategyUnavailable,
+    chroma_split,
+)
+
+
+def test_chroma_split_zero_strength_returns_copy_unchanged():
+    img = np.random.default_rng(1).random((32, 32, 3)).astype(np.float32)
+    out = chroma_split(img, 0.0)
+    assert np.array_equal(out, img) and out is not img
+
+
+def test_chroma_split_output_shape_dtype_range_and_monotonicity():
+    rng = np.random.default_rng(2)
+    img = np.clip(rng.normal(0.3, 0.1, (48, 48, 3)), 0, 1).astype(np.float32)
+    outs = [chroma_split(img, s) for s in (0.25, 0.5, 1.0)]
+    for o in outs:
+        assert o.shape == img.shape and o.dtype == np.float32
+        assert 0.0 <= o.min() and o.max() <= 1.0
+    diffs = [np.abs(o - img).mean() for o in outs]
+    assert diffs[0] < diffs[1] < diffs[2]      # 强度单调
+
+
+def test_denoiser_chroma_always_available_nafnet_gated_by_file(tmp_path):
+    models = tmp_path / "models"
+    d = Denoiser(models, device="cpu")
+    assert d.chroma_available() is True
+    assert d.nafnet_available() is False
+    assert d.available_strategies() == ["chroma"]
+    # 放一个占位 ONNX 后门控打开
+    onnx = models / "denoise" / "nafnet-sidd-w32.onnx"
+    onnx.parent.mkdir(parents=True)
+    onnx.write_bytes(b"stub")
+    assert d.nafnet_available() is True
+    assert "nafnet" in d.available_strategies()
+
+
+def test_denoiser_denoise_chroma_preview_and_full(tmp_path, monkeypatch):
+    from myphoto.services import denoiser as mod
+
+    # 用合成 PIL 图替换真实解码，避免依赖磁盘样品
+    fake = PILImage.new("RGB", (2000, 1200), (100, 100, 100))
+    monkeypatch.setattr(mod, "load_pil_image", lambda *a, **k: fake.copy())
+
+    d = Denoiser(tmp_path / "models")
+    req1600 = DenoiseRequest(strategy="chroma", strength=0.5, size=1600)
+    res = d.denoise("x.jpg", is_raw=False, req=req1600)
+    assert res.applied is True and res.strength_q == 0.5
+    assert max(res.image.size) <= 1600          # 适屏档先降采样
+    assert isinstance(res.rel_noise, float)
+
+    req_full = DenoiseRequest(strategy="chroma", strength=0.0, size=None)
+    res0 = d.denoise("x.jpg", is_raw=False, req=req_full)
+    assert res0.applied is False                 # strength=0 no-op
+    assert res0.image.size == (2000, 1200)       # 全尺寸不降采样
+
+
+def test_denoiser_nafnet_request_raises_when_unavailable(tmp_path):
+    d = Denoiser(tmp_path / "models")           # 无 ONNX
+    with pytest.raises(StrategyUnavailable):
+        d.denoise("x.jpg", False, DenoiseRequest("nafnet", 0.5, 1600))

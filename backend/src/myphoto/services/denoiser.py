@@ -68,3 +68,91 @@ def relative_noise(rgb01: np.ndarray) -> float:
     dark = flat & (gray < np.percentile(gray[flat], 50))
     region = dark if dark.any() else flat
     return float(np.median(lstd[region] / np.maximum(gray[region], 1e-3)))
+
+
+def _to_uint8(img01: np.ndarray) -> np.ndarray:
+    return (np.clip(img01, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
+
+
+def chroma_split(img01: np.ndarray, strength: float) -> np.ndarray:
+    """YUV 分通道 NL-means：Y 轻度、UV 强力。strength=0 返回原图副本。"""
+    strength_q = quantize_strength(strength)
+    if strength_q <= 0.0:
+        return img01.copy()
+    h_luma, h_color = chroma_h_params(strength_q)
+    yuv = cv2.cvtColor(_to_uint8(img01), cv2.COLOR_RGB2YUV)
+    y = cv2.fastNlMeansDenoising(yuv[:, :, 0], None, h_luma, 7, 21)
+    # 只取色度通道；亮度 h 传同值不影响被取用的 1/2 通道
+    uv = cv2.fastNlMeansDenoisingColored(yuv, None, h_luma, h_color, 7, 21)
+    merged = np.stack([y, uv[:, :, 1], uv[:, :, 2]], axis=2)
+    return cv2.cvtColor(merged, cv2.COLOR_YUV2RGB).astype(np.float32) / 255.0
+
+
+@dataclass(frozen=True)
+class DenoiseRequest:
+    strategy: str            # "chroma" | "nafnet"
+    strength: float          # 0..1，引擎内量化到 5 档
+    size: int | None         # 1600 适屏；None=全尺寸
+
+
+@dataclass
+class DenoiseResult:
+    image: PILImage.Image
+    applied: bool
+    strategy: str
+    strength_q: float
+    rel_noise: float | None
+
+
+class Denoiser:
+    """无状态降噪引擎。chroma 始终可用（cv2 为声明依赖）；NAFNet 查模型文件。"""
+
+    def __init__(self, models_dir: str | Path, device: str = "auto"):
+        self.models_dir = Path(models_dir)
+        self.device = device
+
+    def chroma_available(self) -> bool:
+        return True
+
+    def nafnet_available(self) -> bool:
+        return (self.models_dir / "denoise" / "nafnet-sidd-w32.onnx").is_file()
+
+    def available_strategies(self) -> list[str]:
+        out = ["chroma"]
+        if self.nafnet_available():
+            out.append("nafnet")
+        return out
+
+    def unavailable_reason(self, strategy: str) -> str | None:
+        if strategy == "chroma":
+            return None
+        if strategy == "nafnet":
+            if self.nafnet_available():
+                return None
+            return "NAFNet 深度平滑模型未部署（backend/models/denoise/nafnet-sidd-w32.onnx 缺失）"
+        return f"未知降噪策略：{strategy}"
+
+    def denoise(self, source: str, is_raw: bool, req: DenoiseRequest) -> DenoiseResult:
+        if req.strategy not in VALID_STRATEGIES:
+            raise StrategyUnavailable(self.unavailable_reason(req.strategy) or "bad strategy")
+        if req.strategy == "nafnet" and not self.nafnet_available():
+            raise StrategyUnavailable(self.unavailable_reason("nafnet"))
+
+        strength_q = quantize_strength(req.strength)
+        try:
+            image = load_pil_image(source, is_raw)
+        except ImageDecodeError:
+            raise
+        rel_noise = relative_noise(np.asarray(image.convert("RGB"), dtype=np.float32) / 255.0)
+
+        if req.size == PREVIEW_LONG_EDGE:
+            image.thumbnail((PREVIEW_LONG_EDGE, PREVIEW_LONG_EDGE), PILImage.Resampling.LANCZOS)
+
+        if strength_q <= 0.0 or req.strategy == "nafnet":
+            # nafnet 分支本期不可达（前面已抛）；保留 applied=False 语义给未来
+            return DenoiseResult(image, False, req.strategy, strength_q, rel_noise)
+
+        img01 = np.asarray(image.convert("RGB"), dtype=np.float32) / 255.0
+        out01 = chroma_split(img01, strength_q)
+        out_img = PILImage.fromarray(_to_uint8(out01)).convert("RGB")
+        return DenoiseResult(out_img, True, "chroma", strength_q, rel_noise)
