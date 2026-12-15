@@ -193,7 +193,7 @@ class Executor(Protocol):
 ### 9.1 `GET /api/image/{id}/denoise`（改造，无入参变化）
 
 - 查询参数 `strategy/strength/size` 与校验分层（400/422 信封）完全不变
-- 新增响应头 `X-Denoise-Backend: <backend_tag>`，与 `X-Denoise-Applied`、`X-Rel-Noise`（仅新渲染）同列；缓存命中时 backend 从文件名解析带回，不依赖引擎结果
+- 新增响应头 `X-Denoise-Backend: <backend_tag>`，与 `X-Denoise-Applied`、`X-Rel-Noise`（仅新渲染）同列；缓存命中时 backend 由缓存键计划标签/实际同族文件标签带回，不依赖引擎结果
 - nafnet 策略的 409 条件保持：功能总开关关、模型不可用、推理后端不可用；chroma 不因 GPU 不可用而 409（恒有 CPU 兜底）
 - NAFNet 首次请求的会话初始化/形状编译耗时计入本次请求，被前端现有角标覆盖
 
@@ -205,14 +205,14 @@ class Executor(Protocol):
 {
   "enabled": true,
   "strategies": [
-    {"name": "chroma", "available": true, "backend": "opencl"},
-    {"name": "nafnet", "available": false, "reason": "NAFNet 深度平滑模型未部署（…nafnet-sidd-w32.onnx 缺失）"}
+    {"name": "chroma", "available": true, "backend": "opencl"}
   ],
   "plans": {"chroma": "opencl", "nafnet": null}
 }
 ```
 
-- 数据来自 §5.2 的计划解析（触发一次惰性解析并缓存），reason 文案复用 `unavailable_reason()`
+- **模型文件缺失时不返回 nafnet 策略条目**（Phase 4 Global Constraints：能力清单隐藏 NAFNet），`plans.nafnet=null`；模型存在但计划解析失败（如强制 cuda 无 CUDA EP）时返回 `{"name":"nafnet","available":false,"reason":"…"}` 条目，`plans.nafnet=null`
+- 数据来自 §5.2 的计划解析（触发一次惰性解析并缓存），reason 文案复用 `unavailable_reason()` / `NafnetUnavailable`
 - 仅读操作，天然幂等，不挂缓存头（计划进程内不变，前端挂载时拉一次）
 
 ## 10. 配置（`core/config.py` 扩展 `[denoise]` 段）

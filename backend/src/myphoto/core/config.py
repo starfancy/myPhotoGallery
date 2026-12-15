@@ -111,8 +111,8 @@ retention_days = 180
 # 图像降噪（编辑器单图按需）。chroma-split 仅依赖 cv2，默认开启。
 # enabled = false 时 /denoise 端点返回 409、前端隐藏入口。
 # relnoise_hint_threshold：relNoise 低于该值时前端提示"噪声很低"（不硬阻断）。
-# nafnet_device = "auto"   # 预留：后续 NAFNet 深度平滑的 auto|cpu|cuda
-# chroma_device = "auto"  # auto|opencl|cpu；OpenCL 不可用时自动回退 cpu
+# nafnet_device = "auto"   # auto|cpu|cuda；auto 依次尝试 ORT-CUDA→OV GPU→OV CPU
+# chroma_device = "auto"   # auto|opencl|cpu；OpenCL 不可用时自动回退 cpu
 """
 
 

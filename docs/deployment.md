@@ -240,6 +240,16 @@ Caddy 在各发行版上有官方安装包，安装后通常自带 systemd servi
 
 ---
 
+## 图像降噪后端与 NAFNet 模型（可选）
+
+编辑器的 `chroma` 降噪无需模型，默认使用 OpenCL、失败自动回退 CPU；
+第二种策略 `nafnet` 需要单独部署约 117 MB 的 ONNX 权重。模型路径、
+官方权重导出步骤、`[denoise]` 配置、三栈选择规则（ORT-CUDA /
+OpenVINO GPU/CPU）、四段缓存命名与故障排查见
+[降噪执行后端部署说明](denoise-nafnet-deployment.md)。
+
+---
+
 ## 智能标签模型部署（可选）
 
 智能标签（CLIP 场景分类 / YOLO 人数检测 / InsightFace 人脸聚类）完全
