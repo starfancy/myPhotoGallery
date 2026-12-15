@@ -69,7 +69,11 @@ def resolve_nafnet_plan(config_device: str, model_path: Path) -> NafnetPlan:
     # 显式 cpu 固定走 OV CPU，且不再探测 ORT/CUDA 或 OV GPU。
     if cfg == "cpu":
         return NafnetPlan("openvino", None, ov_device="CPU")
-    providers = _ort_providers()
+    try:
+        providers = _ort_providers()
+    except Exception as exc:  # onnxruntime 缺失/损坏不应阻断 OpenVINO 降级
+        log.warning("onnxruntime provider 探测失败，按无 CUDA 处理：%s", exc)
+        providers = []
     has_cuda = "CUDAExecutionProvider" in providers
     if cfg == "cuda":
         if not has_cuda:
@@ -135,15 +139,19 @@ class _OVCompiledCache:
         with self._lock:
             compiled = self._compiled.get(shape)
             if compiled is None:
-                model = self._model.clone()
-                model.reshape(shape)
-                # 系统临时目录跨进程复用编译缓存（原型用 prototypes/.ov_cache，生产不依赖 cwd）
-                cache_dir = Path(tempfile.gettempdir()) / "myphoto-ov-cache"
-                cache_dir.mkdir(parents=True, exist_ok=True)
-                cfg = {"CACHE_DIR": str(cache_dir)}
-                if self._device.startswith("GPU"):
-                    cfg["INFERENCE_PRECISION_HINT"] = "f16"
-                compiled = self._core.compile_model(model, self._device, cfg)
+                try:
+                    model = self._model.clone()
+                    model.reshape(shape)
+                    # 系统临时目录跨进程复用编译缓存（原型用 prototypes/.ov_cache，生产不依赖 cwd）
+                    cache_dir = Path(tempfile.gettempdir()) / "myphoto-ov-cache"
+                    cache_dir.mkdir(parents=True, exist_ok=True)
+                    cfg = {"CACHE_DIR": str(cache_dir)}
+                    if self._device.startswith("GPU"):
+                        cfg["INFERENCE_PRECISION_HINT"] = "f16"
+                    compiled = self._core.compile_model(model, self._device, cfg)
+                except Exception as exc:
+                    # 仅归一化形状编译/后端初始化；infer 与 output tensor 错误保持原样
+                    raise NafnetUnavailable(f"NAFNet 形状编译失败：{exc}") from exc
                 self._compiled[shape] = compiled
         req = compiled.create_infer_request()       # 每调用独立 request，绝不跨线程共享
         req.infer({0: feed})

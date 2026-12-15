@@ -1,11 +1,14 @@
 """NAFNet runner：用假 session 验证调度/线程规则/α 语义，真模型只进真机冒烟。"""
+import sys
 import threading
 import time
+import types
 
 import numpy as np
 import pytest
 from PIL import Image as PILImage
 
+from myphoto.services import inference as inference_mod
 from myphoto.services.denoise import nafnet
 from myphoto.services.denoise.nafnet import NafnetRunner, resolve_nafnet_plan
 
@@ -21,7 +24,7 @@ class _FakeSession:
     def run(self, feed):
         with self._lock:
             self.calls += 1
-            self.requests.append(feed.shape)
+            self.requests.append((feed.shape, feed.dtype))
         return feed * 0.9
 
 
@@ -35,6 +38,22 @@ class _FakeRawOrtSession:
     def run(self, output_names, input_feed):
         self.calls.append((output_names, input_feed))
         return [self.output]
+
+
+class _FakeOrtModule(types.ModuleType):
+    """只暴露 _build_session 用到的 ORT 表面，绝不初始化真实 runtime。"""
+
+    def __init__(self):
+        super().__init__("onnxruntime")
+        self.raw = _FakeRawOrtSession()
+        self.init_calls = []
+
+    def get_available_providers(self):
+        return ["CUDAExecutionProvider", "CPUExecutionProvider"]
+
+    def InferenceSession(self, model_path, providers=None):
+        self.init_calls.append((model_path, providers))
+        return self.raw
 
 
 class _FakeOVModel:
@@ -82,6 +101,9 @@ class _FakeOVCore:
         self.compile_calls = []
         self.compiled = []
 
+    def read_model(self, path):
+        return _FakeOVModel([])
+
     def compile_model(self, model, device, cfg):
         compiled = _FakeOVCompiled()
         self.compile_calls.append((model, device, cfg))
@@ -93,6 +115,18 @@ def _stub_model(tmp_path, name="m.onnx"):
     model = tmp_path / name
     model.write_bytes(b"stub")
     return model
+
+
+def _install_fake_openvino(monkeypatch, core):
+    """把 openvino.runtime.Core 换成假模块；sys.modules 级替换，不加载真 OV。"""
+    pkg = types.ModuleType("openvino")
+    pkg.__path__ = []
+    runtime = types.ModuleType("openvino.runtime")
+    runtime.Core = lambda: core
+    pkg.runtime = runtime
+    monkeypatch.setitem(sys.modules, "openvino", pkg)
+    monkeypatch.setitem(sys.modules, "openvino.runtime", runtime)
+    monkeypatch.setattr(inference_mod, "disable_openvino_telemetry", lambda: None)
 
 
 def _runner(monkeypatch, tmp_path, backend="openvino"):
@@ -148,12 +182,37 @@ def test_resolve_plan_missing_model_raises_even_when_providers_available(monkeyp
 
 def test_resolve_plan_forced_cpu_pins_openvino_cpu(monkeypatch, tmp_path):
     model = _stub_model(tmp_path)
-    monkeypatch.setattr(nafnet, "_ort_providers", lambda: ["CUDAExecutionProvider", "CPUExecutionProvider"])
+
+    def _must_not_probe():
+        raise AssertionError("forced cpu 不应探测 ORT provider")
+
+    monkeypatch.setattr(nafnet, "_ort_providers", _must_not_probe)
     # 即使探测到 OV GPU，显式 cpu 也不得被重新探测覆盖
     monkeypatch.setattr(nafnet, "_ov_gpu_available", lambda: True)
     plan = resolve_nafnet_plan("cpu", model)
     assert plan.backend == "openvino"
     assert plan.ov_device == "CPU"
+
+
+def test_resolve_plan_ort_probe_failure_degrades_and_forced_cuda_raises(
+    monkeypatch, tmp_path, caplog
+):
+    model = _stub_model(tmp_path)
+
+    def _boom():
+        raise ImportError("onnxruntime broken")
+
+    monkeypatch.setattr(nafnet, "_ort_providers", _boom)
+    monkeypatch.setattr(nafnet, "_ov_gpu_available", lambda: True)
+
+    with caplog.at_level("WARNING", logger="myphoto.denoise.nafnet"):
+        plan = resolve_nafnet_plan("auto", model)
+    assert plan.backend == "openvino"
+    assert plan.ov_device == "GPU"
+    assert "onnxruntime provider 探测失败" in caplog.text
+
+    with pytest.raises(nafnet.NafnetUnavailable):
+        resolve_nafnet_plan("cuda", model)
 
 
 # ---- 会话适配与 OpenVINO 请求生命周期 ----
@@ -172,6 +231,39 @@ def test_ort_session_adapter_translates_run_signature():
     assert input_feed["input"] is feed
     assert got is raw.output                  # 已是 NCHW，_infer_tiled 再取 out[0] 得 CHW
     assert got[0].shape == (3, 4, 4)
+
+
+@pytest.mark.parametrize("backend", ["ort-cpu", "ort-cuda"])
+def test_build_session_wraps_raw_ort_for_both_backends(monkeypatch, tmp_path, backend):
+    model = _stub_model(tmp_path)
+    fake_ort = _FakeOrtModule()
+    monkeypatch.setitem(sys.modules, "onnxruntime", fake_ort)
+    preload_calls = []
+    monkeypatch.setattr(
+        inference_mod, "preload_cuda_dlls", lambda: preload_calls.append("preload")
+    )
+
+    session = nafnet._build_session(model, nafnet.NafnetPlan(backend, None))
+
+    # 两个 ORT 分支都必须包成 _OrtSessionAdapter，否则 render 会按单参 run 调用原始会话
+    assert isinstance(session, nafnet._OrtSessionAdapter)
+    feed = np.zeros((1, 3, 8, 8), dtype=np.float32)
+    got = session.run(feed)
+    assert got is fake_ort.raw.output
+    output_names, input_feed = fake_ort.raw.calls[0]
+    assert output_names is None
+    assert set(input_feed) == {"input"}
+    assert input_feed["input"] is feed
+
+    assert len(fake_ort.init_calls) == 1
+    model_arg, providers = fake_ort.init_calls[0]
+    assert model_arg == str(model)
+    if backend == "ort-cuda":
+        assert preload_calls == ["preload"]
+        assert "CUDAExecutionProvider" in providers
+    else:
+        assert preload_calls == []
+        assert providers == ["CPUExecutionProvider"]
 
 
 def test_ov_compiled_cache_reuses_compiled_but_not_requests():
@@ -199,6 +291,62 @@ def test_ov_compiled_cache_reuses_compiled_but_not_requests():
     assert shapes == [feed_a.shape, feed_b.shape]
 
 
+def test_build_session_openvino_honors_plan_device(monkeypatch, tmp_path):
+    model = _stub_model(tmp_path)
+    core = _FakeOVCore()
+    _install_fake_openvino(monkeypatch, core)
+    # 故意与 CPU 计划矛盾：若 _build_session 重新无条件探测，CPU 会被改成 GPU
+    monkeypatch.setattr(nafnet, "_ov_gpu_available", lambda: True)
+    monkeypatch.setattr(nafnet.tempfile, "gettempdir", lambda: str(tmp_path))
+    feed = np.zeros((1, 3, 512, 512), dtype=np.float32)
+
+    for device in ("CPU", "GPU"):
+        session = nafnet._build_session(
+            model, nafnet.NafnetPlan("openvino", None, ov_device=device)
+        )
+        assert isinstance(session, nafnet._OVCompiledCache)
+        session.run(feed)                               # 触发 compile_model
+
+    assert [call[1] for call in core.compile_calls] == ["CPU", "GPU"]
+
+
+def test_ov_compile_failure_normalized_but_infer_error_not_wrapped(monkeypatch, tmp_path):
+    monkeypatch.setattr(nafnet.tempfile, "gettempdir", lambda: str(tmp_path))
+    feed = np.zeros((1, 3, 512, 512), dtype=np.float32)
+
+    class _CompileBoomCore(_FakeOVCore):
+        def compile_model(self, model, device, cfg):
+            raise RuntimeError("compile boom")
+
+    cache = nafnet._OVCompiledCache(_CompileBoomCore(), _FakeOVModel([]), "CPU")
+    with pytest.raises(
+        nafnet.NafnetUnavailable, match="形状编译失败：compile boom"
+    ) as excinfo:
+        cache.run(feed)
+    assert isinstance(excinfo.value.__cause__, RuntimeError)
+    assert cache._lock.acquire(blocking=False)          # 失败路径也必须释放编译锁
+    cache._lock.release()
+
+    class _InferBoomError(RuntimeError):
+        pass
+
+    class _InferBoomRequest(_FakeOVRequest):
+        def infer(self, feed):
+            raise _InferBoomError("infer boom")
+
+    class _InferBoomCompiled(_FakeOVCompiled):
+        def create_infer_request(self):
+            return _InferBoomRequest()
+
+    class _InferBoomCore(_FakeOVCore):
+        def compile_model(self, model, device, cfg):
+            return _InferBoomCompiled()
+
+    cache2 = nafnet._OVCompiledCache(_InferBoomCore(), _FakeOVModel([]), "CPU")
+    with pytest.raises(_InferBoomError, match="infer boom"):
+        cache2.run(feed)
+
+
 # ---- runner 行为 ----
 
 def test_render_blends_alpha_and_returns_pil(monkeypatch, tmp_path):
@@ -206,7 +354,11 @@ def test_render_blends_alpha_and_returns_pil(monkeypatch, tmp_path):
     img = PILImage.fromarray(np.full((600, 800, 3), 200, np.uint8))
     out = runner.render(img, 0.5)
     assert isinstance(out, PILImage.Image) and out.size == img.size
-    assert fake.calls >= 1                                     # 小图也至少一块
+    # 600x800 pad 到 608x800：ys=[0,96] × xs=[0,288] → 恰好 2x2 四块
+    assert fake.calls == 4
+    assert fake.requests == [
+        ((1, 3, 512, 512), np.dtype("float32")),
+    ] * 4
 
 
 def test_render_alpha_strength_changes_pixels_toward_denoised(monkeypatch, tmp_path):
