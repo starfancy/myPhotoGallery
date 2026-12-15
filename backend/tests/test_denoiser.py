@@ -187,3 +187,26 @@ def test_denoiser_uses_opencl_tag_on_success(tmp_path, monkeypatch):
     monkeypatch.setattr(facade, "load_pil_image", lambda *a, **k: fake.copy())
     res = d.denoise("x.jpg", False, DenoiseRequest("chroma", 0.5, 1600))
     assert res.backend == "opencl"
+
+
+def test_denoiser_noop_result_tagged_cpu_even_with_opencl_plan(tmp_path, monkeypatch):
+    # 裁定：strength=0 空操作无任何执行器运行，backend 恒为 cpu——即使计划解析为
+    # opencl，缓存键/ETag 也不随后端配置漂移。
+    from myphoto.services.denoise import facade
+    d = facade.Denoiser(tmp_path / "models", chroma_device="opencl")
+    monkeypatch.setattr(facade, "resolve_chroma_plan",
+                        lambda cfg: facade.ChromaPlan("opencl", None))
+
+    # no-op 路径一旦构造 OCL 执行器即炸，证明无 GPU 派发
+    class _BoomExecutor:
+        def __init__(self, *a, **k):
+            raise AssertionError("空操作路径不应构造 OCL 执行器")
+
+    monkeypatch.setattr(facade, "ChromaOclExecutor", _BoomExecutor)
+
+    fake = PILImage.new("RGB", (320, 240), (100, 100, 100))
+    monkeypatch.setattr(facade, "load_pil_image", lambda *a, **k: fake.copy())
+
+    res = d.denoise("x.jpg", False, DenoiseRequest("chroma", 0.0, 1600))
+    assert res.applied is False
+    assert res.backend == "cpu"

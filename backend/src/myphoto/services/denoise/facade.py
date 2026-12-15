@@ -99,8 +99,9 @@ class Denoiser:
             image.thumbnail((PREVIEW_LONG_EDGE, PREVIEW_LONG_EDGE), PILImage.Resampling.LANCZOS)
         if strength_q <= 0.0:
             # NAFNet 在本阶段已于入口无条件抛错，此处仅保留 strength=0 的 no-op 短路
+            # 空操作无执行器运行，后端恒 cpu（缓存键/ETag 不随 chroma_device 配置漂移）
             return DenoiseResult(image, False, req.strategy, strength_q, rel_noise,
-                                 backend=self.backend_tag_for("chroma"))
+                                 backend="cpu")
 
         if self._plan().backend == "opencl":
             try:
