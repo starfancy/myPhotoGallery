@@ -218,4 +218,9 @@ def test_blend_alpha_endpoints_and_midpoint():
     dn = np.full((4, 4, 3), 0.8, np.float32)
     assert np.allclose(blend_alpha(img, dn, 0.0), img)
     assert np.allclose(blend_alpha(img, dn, 1.0), dn)
-    assert np.allclose(blend_alpha(img, dn, 0.5), np.full_like(img, 0.5))
+    mid = blend_alpha(img, dn, 0.5)
+    assert np.allclose(mid, np.full_like(img, 0.5))
+    assert mid.dtype == np.float32
+    # 越界 alpha 在生产函数内钳制到 [0, 1]
+    assert np.allclose(blend_alpha(img, dn, -0.5), img)
+    assert np.allclose(blend_alpha(img, dn, 1.5), dn)

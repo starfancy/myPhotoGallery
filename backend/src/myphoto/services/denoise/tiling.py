@@ -118,8 +118,9 @@ NAFNET_OVERLAP = 64
 
 def pad_to_multiple(img: np.ndarray, multiple: int, minimum: int) -> np.ndarray:
     h, w = img.shape[:2]
-    th = max(minimum, ((h + multiple - 1) // multiple) * multiple)
-    tw = max(minimum, ((w + multiple - 1) // multiple) * multiple)
+    # 先与 minimum 取 max 再整体向上取整：minimum 本身也会被圆整到 multiple
+    th = ((max(h, minimum) + multiple - 1) // multiple) * multiple
+    tw = ((max(w, minimum) + multiple - 1) // multiple) * multiple
     ph, pw = th - h, tw - w
     if ph == 0 and pw == 0:
         return img
@@ -130,6 +131,7 @@ def pad_to_multiple(img: np.ndarray, multiple: int, minimum: int) -> np.ndarray:
 
 
 def plan_tiles_2d(width: int, height: int, tile: int, overlap: int) -> tuple[list[int], list[int]]:
+    """前置条件：tile > 0 且 0 <= overlap < tile（NAFNet 常量 512/64 满足）。"""
     def _starts(length: int) -> list[int]:
         if length <= tile:
             return [0]

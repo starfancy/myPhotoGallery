@@ -130,11 +130,26 @@ def test_device_alloc_budget_none_when_query_raises(monkeypatch):
 
 
 def test_pad_to_multiple_rounds_up_and_keeps_content():
-    img = np.zeros((30, 20, 3), dtype=np.uint8)
+    rng = np.random.default_rng(0)
+    img = rng.integers(0, 255, (30, 20, 3), dtype=np.uint8)
     out = pad_to_multiple(img, NAFNET_MULTIPLE, minimum=512)
+    assert out.shape == (512, 512, 3)
     assert out.shape[0] % 16 == 0 and out.shape[1] % 16 == 0
     assert out.shape[0] >= 512 and out.shape[1] >= 512
     assert np.array_equal(out[:30, :20], img)
+
+    # minimum 非 16 的倍数时也必须圆整到倍数（513 -> 528）
+    out2 = pad_to_multiple(img, NAFNET_MULTIPLE, minimum=513)
+    assert out2.shape == (528, 528, 3)
+    assert out2.shape[0] >= 513 and out2.shape[1] >= 513
+    assert out2.shape[0] % 16 == 0 and out2.shape[1] % 16 == 0
+    assert np.array_equal(out2[:30, :20], img)
+
+    # 仅按原尺寸向上取整：33x17 -> 48x32
+    small = rng.integers(0, 255, (33, 17, 3), dtype=np.uint8)
+    out3 = pad_to_multiple(small, 16, minimum=0)
+    assert out3.shape == (48, 32, 3)
+    assert np.array_equal(out3[:33, :17], small)
 
 
 def test_plan_tiles_2d_single_when_smaller_than_tile():
@@ -144,11 +159,10 @@ def test_plan_tiles_2d_single_when_smaller_than_tile():
 
 def test_plan_tiles_2d_grid_with_overlap_and_edge_snap():
     xs, ys = plan_tiles_2d(1200, 900, 512, 64)
+    # xs 前两跳为固定 stride 448，末块吸附到 1200-512=688（最后间隙 240）；
+    # ys 的 range 只产出 0，末块直接吸附到 900-512=388（间隙 388）
+    assert xs == [0, 448, 688]
+    assert ys == [0, 388]
     assert xs[0] == 0 and ys[0] == 0
     assert xs[-1] + 512 >= 1200 and ys[-1] + 512 >= 900   # 末块吸附边缘
     assert xs[-1] == 1200 - 512 and ys[-1] == 900 - 512
-    # 除最后一个吸附间隙外，步长固定 512-64
-    for a, b in zip(xs[:-2], xs[1:-1]):
-        assert b - a == 512 - 64
-    for a, b in zip(ys[:-2], ys[1:-1]):
-        assert b - a == 512 - 64
