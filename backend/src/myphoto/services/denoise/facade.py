@@ -17,7 +17,6 @@ from .chroma_ocl import (
 )
 from .pure import _to_uint8, quantize_strength, relative_noise
 from .types import (
-    DEFAULT_CHROMA_STRENGTH,
     DenoiseRequest,
     DenoiseResult,
     PREVIEW_LONG_EDGE,
@@ -111,7 +110,7 @@ class Denoiser:
                 return DenoiseResult(out_img, True, "chroma", strength_q, rel_noise,
                                      backend="opencl")
             except ChromaOclError as exc:
-                log.warning("OpenCL 降噪失败，整图回退 CPU：%s", exc)
+                log.warning("OpenCL 降噪失败，整图回退 CPU：%s", exc, exc_info=True)
         # CPU 路径（默认/强制/回退）
         img01 = np.asarray(image.convert("RGB"), dtype=np.float32) / 255.0
         out01 = chroma_split(img01, strength_q)

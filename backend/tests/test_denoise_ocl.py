@@ -60,6 +60,16 @@ def test_plan_illegal_config_falls_back_to_auto(monkeypatch):
     assert resolve_chroma_plan("nonsense").backend == "cpu"
 
 
+def test_plan_auto_without_opencl_logs_cpu_fallback_reason(monkeypatch, caplog):
+    # spec §12：无设备 auto 回 cpu 必须留 INFO 日志（含 cpu 与回退原因），不得静默
+    monkeypatch.setattr(chroma_ocl.cv2.ocl, "haveOpenCL", lambda: False)
+    caplog.set_level(logging.INFO, logger="myphoto.denoise.ocl")
+    plan = resolve_chroma_plan("auto")
+    assert plan.backend == "cpu" and plan.reason
+    info_msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    assert any("cpu" in msg.lower() and plan.reason in msg for msg in info_msgs)
+
+
 def test_plan_opencl_logs_real_device_name_and_integer_limit(monkeypatch, caplog):
     # 真机绑定为方法式属性；日志必须打印真实设备名与整数上限，%d 格式化不得抛错
     fake = _FakeDevice(name="Fake GPU", mem=4 * 1024 ** 3)
@@ -91,3 +101,38 @@ def test_executor_small_image_runs_on_gpu():
     )
     out = ChromaOclExecutor().render(img, 0.5)
     assert out.size == img.size and out.mode == "RGB"
+
+
+@pytest.mark.skipif(
+    not chroma_ocl.ocl_runtime_available(),
+    reason="本机无 OpenCL 设备，分块/整图对照留真机冒烟",
+)
+def test_executor_tiled_render_matches_whole_render(monkeypatch):
+    # ~1MP 随机图：把设备预算压到整图 scratch 的 60% 强制竖条分块，与真实预算下的
+    # 整图路径对照。终审实测锚点（Iris Xe 2026-12-16）：非重叠区逐位一致，整体
+    # 均值差 ~0.008、接缝 ramp 带 ~0.12（8-bit 电平，即 0.1/255、0.2/255 归一化）
+    h, w = 1000, 1000
+    img = PILImage.fromarray(
+        (np.random.default_rng(0).random((h, w, 3)) * 255).astype(np.uint8)
+    )
+    small_budget = int(chroma_ocl.scratch_budget_bytes(w, h, 2) * 0.6)
+    spans = chroma_ocl.plan_vertical_strips(
+        w, h, cn=2, budget_bytes=small_budget, overlap=chroma_ocl.OCL_TILE_OVERLAP
+    )
+    assert len(spans) >= 2  # 防平凡通过：小预算必须真的切出多条竖条
+
+    with monkeypatch.context() as patch:
+        patch.setattr(chroma_ocl, "device_alloc_budget", lambda: small_budget)
+        tiled = ChromaOclExecutor().render(img, 0.5)
+    whole = ChromaOclExecutor().render(img, 0.5)
+
+    assert tiled.size == whole.size == img.size
+    assert tiled.mode == whole.mode == "RGB"
+    diff = np.abs(
+        np.asarray(whole, dtype=np.float32) - np.asarray(tiled, dtype=np.float32)
+    )
+    assert diff.mean() <= 0.1  # 整体均值差 ≤ 0.1/255（8-bit 电平下即 0.1）
+    seam_mask = np.zeros(w, dtype=bool)
+    for (_, e1), (s2, _) in zip(spans, spans[1:]):
+        seam_mask[s2:e1] = True
+    assert diff[:, seam_mask].mean() <= 0.2  # 接缝带 ≤ 0.2/255

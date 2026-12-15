@@ -13,7 +13,7 @@ import cv2
 import numpy as np
 from PIL import Image as PILImage
 
-from .pure import _to_uint8, chroma_h_params
+from .pure import chroma_h_params
 from .tiling import (
     OCL_FALLBACK_BUDGET,
     OCL_TILE_OVERLAP,
@@ -55,7 +55,9 @@ def resolve_chroma_plan(config_value: str) -> ChromaPlan:
     if cfg not in ("auto", "opencl"):
         log.warning("非法 chroma_device=%r，按 auto 处理", config_value)
     if not have:
-        return ChromaPlan("cpu", "无可用 OpenCL 设备")
+        reason = "无可用 OpenCL 设备"
+        log.info("auto 模式%s，chroma 计划回退 cpu", reason)
+        return ChromaPlan("cpu", reason)
     try:
         dev = cv2.ocl.Device.getDefault()
         # cv2 5 的 Python 绑定把 Device 属性暴露为方法（name()/maxMemAllocSize()），
@@ -109,6 +111,9 @@ class ChromaOclExecutor:
                 out = merge_strips(strips, spans, canvas_w=w, overlap=self._overlap)
             return PILImage.fromarray(out).convert("RGB")
         except Exception as exc:
-            # colored 静默回退 CPU 时输出与 OCL 不同且无异常——预算守卫使其不可达；
-            # 硬异常（如 cn=2 的 -5 Bad argument）在此统一翻译
+            # 预算守卫保证每条竖条的预测分配不超设备单 buffer 上限，分配诱发的
+            # cv2 静默 CPU 回退在实践中不可达；但驱动层静默回退无法在此捕获，是
+            # 残余的纯性能风险——即便发生像素依然正确，仅失去 GPU 加速。运行时
+            # handle() 检测留待后续 fast-follow；硬异常（如 cn=2 的 -5 Bad
+            # argument）在此统一翻译
             raise ChromaOclError(str(exc)) from exc

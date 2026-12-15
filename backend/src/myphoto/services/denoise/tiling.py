@@ -1,6 +1,8 @@
-"""OpenCL/NAFNet 共用的分块纯函数：scratch 预算、竖条规划、Hann 融合。
+"""OpenCL/NAFNet 共用的分块纯函数：scratch 预算、竖条规划、条带融合。
 
 不 import cv2（device_alloc_budget 例外且惰性 import），全部可在无 GPU 的 CI 单测。
+hann_2d 为 Phase 4 NAFNet 分块融合预留；当前 chroma 竖条融合实际走 merge_strips
+内的线性 ramp 权重，不调用 Hann 窗。
 预算公式来源：OpenCV 5.0.0 fast_nlmeans_denoising_opencl.hpp，
 UMat buffer(upColSumSize + colSumSize) 按 Size 相加后的保守矩形一次性分配，
 真实 cl_mem = (W + 7·⌈W/32⌉) × (2·441·⌈H/32⌉) × 4·cn。
@@ -10,7 +12,6 @@ from __future__ import annotations
 import numpy as np
 
 SCRATCH_SEARCH_SQ = 21 * 21          # 441
-SCRATCH_TEMPLATE_HALF = 7 // 2       # 3
 SCRATCH_TEMPLATE = 7
 SCRATCH_BLOCK = 32
 OCL_ALLOC_SAFETY = 0.9

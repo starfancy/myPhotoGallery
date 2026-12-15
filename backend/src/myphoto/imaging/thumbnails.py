@@ -104,6 +104,9 @@ class ThumbnailGenerator:
         路径每次回退都被改名/删除，两个存在性检查恒为假，会逐请求重跑整条 CPU
         管线（20MP 约 36s），cpu 文件沦为只写产物。锁外快路径与锁内双检两处都做
         该探测；锁结构、锁键与 quantize-first 顺序均不变。
+
+        裁定限制（不自动升级）：cpu 同族成品一旦存在，之后的 opencl 计划请求恒被
+        该探测短路，即使 GPU 已恢复也不会自动重渲染升级；重置手段是 admin 清缓存。
         """
         from myphoto.services.denoiser import quantize_strength, strength_tag
         # 强度先量化到 5 档，路径与锁键共用此值：同档不同原始强度（如 0.49/0.51
