@@ -109,3 +109,33 @@ def merge_strips(
         wsum[:, x0:x1] += w
     merged = canvas / np.maximum(wsum, 1e-8)
     return np.clip(merged + 0.5, 0, 255).astype(np.uint8)
+
+
+NAFNET_MULTIPLE = 16       # NAFNet 4 次下采样，H/W 须为 16 的倍数
+NAFNET_TILE = 512
+NAFNET_OVERLAP = 64
+
+
+def pad_to_multiple(img: np.ndarray, multiple: int, minimum: int) -> np.ndarray:
+    h, w = img.shape[:2]
+    th = max(minimum, ((h + multiple - 1) // multiple) * multiple)
+    tw = max(minimum, ((w + multiple - 1) // multiple) * multiple)
+    ph, pw = th - h, tw - w
+    if ph == 0 and pw == 0:
+        return img
+    try:
+        return np.pad(img, ((0, ph), (0, pw), (0, 0)), mode="reflect")
+    except ValueError:                          # pad 量超过边长时 reflect 非法
+        return np.pad(img, ((0, ph), (0, pw), (0, 0)), mode="edge")
+
+
+def plan_tiles_2d(width: int, height: int, tile: int, overlap: int) -> tuple[list[int], list[int]]:
+    def _starts(length: int) -> list[int]:
+        if length <= tile:
+            return [0]
+        stride = tile - overlap
+        starts = list(range(0, length - tile + 1, stride))
+        if starts[-1] != length - tile:
+            starts.append(length - tile)
+        return starts
+    return _starts(width), _starts(height)

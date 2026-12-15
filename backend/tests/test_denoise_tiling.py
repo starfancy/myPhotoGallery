@@ -4,11 +4,14 @@ import numpy as np
 import pytest
 
 from myphoto.services.denoise.tiling import (
+    NAFNET_MULTIPLE,
     OCL_ALLOC_SAFETY,
     OCL_FALLBACK_BUDGET,
     device_alloc_budget,
     hann_2d,
     merge_strips,
+    pad_to_multiple,
+    plan_tiles_2d,
     plan_vertical_strips,
     scratch_budget_bytes,
 )
@@ -124,3 +127,28 @@ def test_device_alloc_budget_none_when_query_raises(monkeypatch):
     monkeypatch.setattr(cv2.ocl, "haveOpenCL", lambda: True)
     monkeypatch.setattr(cv2.ocl.Device, "getDefault", classmethod(_raise))
     assert device_alloc_budget() is None
+
+
+def test_pad_to_multiple_rounds_up_and_keeps_content():
+    img = np.zeros((30, 20, 3), dtype=np.uint8)
+    out = pad_to_multiple(img, NAFNET_MULTIPLE, minimum=512)
+    assert out.shape[0] % 16 == 0 and out.shape[1] % 16 == 0
+    assert out.shape[0] >= 512 and out.shape[1] >= 512
+    assert np.array_equal(out[:30, :20], img)
+
+
+def test_plan_tiles_2d_single_when_smaller_than_tile():
+    xs, ys = plan_tiles_2d(400, 300, 512, 64)
+    assert xs == [0] and ys == [0]
+
+
+def test_plan_tiles_2d_grid_with_overlap_and_edge_snap():
+    xs, ys = plan_tiles_2d(1200, 900, 512, 64)
+    assert xs[0] == 0 and ys[0] == 0
+    assert xs[-1] + 512 >= 1200 and ys[-1] + 512 >= 900   # 末块吸附边缘
+    assert xs[-1] == 1200 - 512 and ys[-1] == 900 - 512
+    # 除最后一个吸附间隙外，步长固定 512-64
+    for a, b in zip(xs[:-2], xs[1:-1]):
+        assert b - a == 512 - 64
+    for a, b in zip(ys[:-2], ys[1:-1]):
+        assert b - a == 512 - 64

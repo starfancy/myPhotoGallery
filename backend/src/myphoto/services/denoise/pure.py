@@ -49,3 +49,9 @@ def relative_noise(rgb01: np.ndarray) -> float:
 
 def _to_uint8(img01: np.ndarray) -> np.ndarray:
     return (np.clip(img01, 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
+
+
+def blend_alpha(img01: np.ndarray, dn01: np.ndarray, alpha: float) -> np.ndarray:
+    """NAFNet 强度档即 α：out=(1-α)·原图+α·降噪图，float 域混合后由调用方钳制。"""
+    a = float(np.clip(alpha, 0.0, 1.0))
+    return ((1.0 - a) * img01 + a * dn01).astype(np.float32)

@@ -3,6 +3,7 @@ import numpy as np
 import pytest
 from PIL import Image as PILImage
 
+from myphoto.services.denoise.pure import blend_alpha
 from myphoto.services.denoiser import (
     CHROMA_HCOLOR_MAX,
     CHROMA_LUMA_H_MAX,
@@ -210,3 +211,11 @@ def test_denoiser_noop_result_tagged_cpu_even_with_opencl_plan(tmp_path, monkeyp
     res = d.denoise("x.jpg", False, DenoiseRequest("chroma", 0.0, 1600))
     assert res.applied is False
     assert res.backend == "cpu"
+
+
+def test_blend_alpha_endpoints_and_midpoint():
+    img = np.full((4, 4, 3), 0.2, np.float32)
+    dn = np.full((4, 4, 3), 0.8, np.float32)
+    assert np.allclose(blend_alpha(img, dn, 0.0), img)
+    assert np.allclose(blend_alpha(img, dn, 1.0), dn)
+    assert np.allclose(blend_alpha(img, dn, 0.5), np.full_like(img, 0.5))
