@@ -36,7 +36,7 @@
   - `tiling.pad_to_multiple(img: np.ndarray, multiple: int, minimum: int) -> np.ndarray`（reflect，失败回退 edge，移植原型）
   - `tiling.plan_tiles_2d(width: int, height: int, tile: int, overlap: int) -> tuple[list[int], list[int]]`（返回 x/y 起点列表，末点吸附边缘，复用 `_starts` 语义）
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 追加到 `test_denoise_tiling.py`：
 
@@ -83,12 +83,12 @@ def test_blend_alpha_endpoints_and_midpoint():
     assert np.allclose(blend_alpha(img, dn, 0.5), np.full_like(img, 0.5))
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `python -m pytest backend/tests/test_denoise_tiling.py backend/tests/test_denoiser.py -q`
 Expected: FAIL（ImportError）。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 `pure.py` 追加：
 
@@ -132,12 +132,12 @@ def plan_tiles_2d(width: int, height: int, tile: int, overlap: int) -> tuple[lis
     return _starts(width), _starts(height)
 ```
 
-- [ ] **Step 4: 跑测试确认通过**
+- [x] **Step 4: 跑测试确认通过**
 
 Run: `python -m pytest backend/tests/test_denoise_tiling.py backend/tests/test_denoiser.py -q`
 Expected: 全 pass。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add backend/src/myphoto/services/denoise backend/tests
@@ -158,7 +158,7 @@ git commit -m "feat(denoise): NAFNet 二维分块助手与 α 混合纯函数"
   - `resolve_nafnet_plan(config_device: str, model_path: Path) -> NafnetPlan`，`NafnetPlan = dataclass(backend: str, reason: str | None)`，backend ∈ `ort-cuda|openvino|ort-cpu`
   - `class NafnetRunner`：`backend_tag: str`；`__init__(model_path, plan)`；`render(image: PILImage.Image, strength_q: float) -> PILImage.Image`；构造与首次 render 不触发模型加载之外的副作用
 
-- [ ] **Step 1: 写失败测试（不依赖真模型，duck-type 假 session）**
+- [x] **Step 1: 写失败测试（不依赖真模型，duck-type 假 session）**
 
 ```python
 """NAFNet runner：用假 session 验证调度/线程规则/α 语义，真模型只进真机冒烟。"""
@@ -254,12 +254,12 @@ def test_concurrent_renders_create_separate_ov_requests(monkeypatch, tmp_path):
     assert not errs and fake.calls >= 4
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `python -m pytest backend/tests/test_denoise_nafnet.py -q`
 Expected: FAIL（模块不存在）。
 
-- [ ] **Step 3: 实现 nafnet.py**
+- [x] **Step 3: 实现 nafnet.py**
 
 ```python
 """NAFNet-width32 降噪执行器：ORT-CUDA / OpenVINO / ORT-CPU 三栈，懒加载、可重入。
@@ -444,12 +444,12 @@ class NafnetRunner:
         return PILImage.fromarray(_to_uint8(mixed)).convert("RGB")
 ```
 
-- [ ] **Step 4: 跑测试**
+- [x] **Step 4: 跑测试**
 
 Run: `python -m pytest backend/tests/test_denoise_nafnet.py -q`
 Expected: 7 pass。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add backend/src/myphoto/services/denoise/nafnet.py backend/tests/test_denoise_nafnet.py
@@ -467,7 +467,7 @@ git commit -m "feat(denoise): NAFNet 双栈 runner（OV request 每调用新建�
 **Interfaces:**
 - Produces: `Denoiser.backend_tag_for("nafnet") -> str`；nafnet 分支返回带 backend 的 `DenoiseResult`。
 
-- [ ] **Step 1: 写失败测试（fake runner，不碰真模型）**
+- [x] **Step 1: 写失败测试（fake runner，不碰真模型）**
 
 `test_denoiser.py` 追加：
 
@@ -514,12 +514,12 @@ def test_backend_tag_for_nafnet_reflects_plan(tmp_path, monkeypatch):
     assert d.backend_tag_for("nafnet") == "openvino"
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `python -m pytest backend/tests/test_denoiser.py -q`
 Expected: 两个旧 nafnet 409 用例仍过（无模型路径不变），新 runner 用例 FAIL。
 
-- [ ] **Step 3: 改 facade.py**
+- [x] **Step 3: 改 facade.py**
 
 import 增加：
 
@@ -572,17 +572,17 @@ if req.strategy == "nafnet":
 
 注意 `NafnetUnavailable` 是 `StrategyUnavailable` 子类，路由现有 except 自动映射 409，无需改 media.py。
 
-- [ ] **Step 4: 更新旧测试语义**
+- [x] **Step 4: 更新旧测试语义**
 
 - `test_denoiser_nafnet_raises_even_when_model_file_present`：语义改为「stub 假模型 → plan 放行但 runner 初始化抛 NafnetUnavailable」。保留 pytest.raises(StrategyUnavailable)，注释更新；该用例不再依赖引擎入口无条件抛错。
 - `test_routes_media.py::test_denoise_nafnet_stub_present_still_409` 断言不变（仍 409），注释改为「假 ONNX 经 runner 初始化失败翻译为 409」。
 
-- [ ] **Step 5: 跑后端全量**
+- [x] **Step 5: 跑后端全量**
 
 Run: `python -m pytest backend/tests -q`
 Expected: 全绿，记录总数。
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add backend/src/myphoto/services/denoise/facade.py backend/tests
@@ -600,7 +600,7 @@ git commit -m "feat(denoise): 门面接入 NAFNet runner，nafnet 策略按计�
 **Interfaces:**
 - Produces: `GET /api/denoise/capabilities` → spec §9.2 JSON 形态。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```python
 def test_denoise_capabilities_default_chroma_only(env):
@@ -623,12 +623,12 @@ def test_denoise_capabilities_requires_auth(client_no_auth):
 
 （若仓库无 `client_no_auth` fixture，改用未登录的裸 TestClient：在测试内 `with TestClient(build_app(config_path=...)) as c: assert c.get(...).status_code in (401,403)`，照现有鉴权测试写法。）
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `python -m pytest backend/tests/test_routes_media.py -k capabilities -q`
 Expected: 404。
 
-- [ ] **Step 3: 实现端点（media.py denoise 路由旁）**
+- [x] **Step 3: 实现端点（media.py denoise 路由旁）**
 
 ```python
 @router.get("/denoise/capabilities")
@@ -667,12 +667,12 @@ async def denoise_capabilities(
 
 注意路由注册顺序：FastAPI 按注册顺序匹配，`/denoise/capabilities` 与 `/image/{id}/denoise` 路径不重叠，无先后风险；总开关关闭时端点仍返回（enabled=false 供前端隐藏整块），不抛 409。
 
-- [ ] **Step 4: 跑测试**
+- [x] **Step 4: 跑测试**
 
 Run: `python -m pytest backend/tests/test_routes_media.py -q`
 Expected: 全 pass。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add backend/src/myphoto/api/routes/media.py backend/tests/test_routes_media.py
@@ -695,7 +695,7 @@ git commit -m "feat(denoise): GET /api/denoise/capabilities 能力清单端点"
   - `async function fetchDenoiseCapabilities(): Promise<DenoiseCapabilities | null>`（任何异常返 null）
   - `availableStrategyNames(caps: DenoiseCapabilities | null): string[]`（null/失败回退 `["chroma"]`；enabled=false 返 `[]`）
 
-- [ ] **Step 1: 写纯函数失败测试（新 spec 文件）**
+- [x] **Step 1: 写纯函数失败测试（新 spec 文件）**
 
 `frontend/src/tests/denoise-capabilities.spec.ts`：
 
@@ -742,7 +742,7 @@ describe("fetchDenoiseCapabilities", () => {
 })
 ```
 
-- [ ] **Step 2: 实现 denoiseCapabilities.ts**
+- [x] **Step 2: 实现 denoiseCapabilities.ts**
 
 ```ts
 /** 降噪能力清单：挂载时拉一次，失败回退仅 chroma（编辑器永不因该请求不可用）。 */
@@ -775,7 +775,7 @@ export function availableStrategyNames(caps: DenoiseCapabilities | null): string
 }
 ```
 
-- [ ] **Step 3: 视图接线（FilterPreviewView.vue）**
+- [x] **Step 3: 视图接线（FilterPreviewView.vue）**
 
 1. script 增加：
 
@@ -840,7 +840,7 @@ if (!res.ok) {
 
 （具体返回结构按该函数现有调用方契约微调；核心是 409+nafnet 改策略后重跑一次 applySources，不走关开关的通用失败分支。）
 
-- [ ] **Step 4: 补视图测试（用该文件既有 harness：mount/flushPromises/openAdjustPanel/lutsAwareFetch/imageFetchUrls/DENOISE_ON）**
+- [x] **Step 4: 补视图测试（用该文件既有 harness：mount/flushPromises/openAdjustPanel/lutsAwareFetch/imageFetchUrls/DENOISE_ON）**
 
 `filter-preview-view.spec.ts` 的「降噪图源切换」describe 内追加三个用例。capabilities 拉取发生在 onMounted，需要定制 fetch：在 `lutsAwareFetch()` 工厂结构上加 `/api/denoise/capabilities` 分支：
 
@@ -938,12 +938,12 @@ it("nafnet 409 自动切回 chroma 且保持降噪开启", async () => {
 
 `adjustment-denoise.spec.ts` 的 URL 构造测试保持绿（editorUrls 未改）；若 `imageFetchUrls` 的入参形式与上不符，照该 helper 现有调用方式（见同文件 1535 起用例）调整。
 
-- [ ] **Step 5: 跑前端全量与类型检查**
+- [x] **Step 5: 跑前端全量与类型检查**
 
 Run: `cd frontend && npm run test:run && npm run type-check`
 Expected: 现有 812+ 全绿 + 新增用例；vue-tsc 0 错误。
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add frontend/src
@@ -957,11 +957,11 @@ git commit -m "feat(editor): capabilities 拉取策略入口，修复策略切�
 **Files:**
 - Create: `backend/models/denoise/README.md`（模型部署说明，目录 gitignored 但 README 用 `!` 例外或放 docs/）
 
-- [ ] **Step 1: 写部署文档**
+- [x] **Step 1: 写部署文档**
 
 `docs/denoise-nafnet-deployment.md`：模型来源（NAFNet 官方仓库 SIDD width32）、放路径、导出命令 `python scripts/export_denoise_onnx.py`、三栈选择规则、无模型时的降级表现、OCL 与 NAFNet 缓存目录说明。
 
-- [ ] **Step 2: 自动化全量回归**
+- [x] **Step 2: 自动化全量回归**
 
 Run: `python -m pytest backend/tests -q`；`cd frontend && npm run test:run && npm run type-check`。
 记录新测试总数与 vue-tsc 结果。
@@ -981,7 +981,7 @@ Run: `python -m pytest backend/tests -q`；`cd frontend && npm run test:run && n
 3. nafnet 并发不同图片请求无线程错误（OV request 规则在 CUDA 栈由 ORT 会话共享保证）。
 4. 两策略缓存文件在同一 `denoise/` 目录并存、admin purge 同清。
 
-- [ ] **Step 5: 收尾 commit**
+- [x] **Step 5: 收尾 commit**
 
 ```bash
 git add docs
