@@ -96,20 +96,36 @@ class ThumbnailGenerator:
         （供响应头取 rel_noise/applied）；缓存命中无引擎结果，第二位按契约为
         None。末位始终是结果文件的真实执行器标签——计划 opencl 但引擎整图
         回退 cpu 时，文件落 cpu 键并返回 "cpu"。
+
+        同族缓存探测（sibling hit）：backend 取值只有 cpu|opencl，唯一回退方向是
+        opencl→cpu。计划为 opencl 时，除计划路径外再探同 sha1/strategy/size/strength
+        的 cpu 同族文件，命中即按 cpu 缓存返回 (sibling, None, "cpu")。这覆盖 Iris Xe
+        全尺寸“计划恒 opencl、引擎恒回退 cpu”的确定性持续回退场景——否则 opencl
+        路径每次回退都被改名/删除，两个存在性检查恒为假，会逐请求重跑整条 CPU
+        管线（20MP 约 36s），cpu 文件沦为只写产物。锁外快路径与锁内双检两处都做
+        该探测；锁结构、锁键与 quantize-first 顺序均不变。
         """
         from myphoto.services.denoiser import quantize_strength, strength_tag
         # 强度先量化到 5 档，路径与锁键共用此值：同档不同原始强度（如 0.49/0.51
         # 都落到 0.5）必须同文件同锁，否则并发首请求会各自渲染、重复写同一 JPEG
         strength_q = quantize_strength(req.strength)
+        strength = strength_tag(strength_q)
         size_tag = "1600" if req.size == 1600 else "full"
         strategy = req.strategy
         planned_tag = denoiser.backend_tag_for(strategy)
 
-        planned = self.denoise_cache_path(
-            sha1, strategy, planned_tag, size_tag, strength_tag(strength_q),
-        )
+        planned = self.denoise_cache_path(sha1, strategy, planned_tag, size_tag, strength)
+        # 唯一回退方向 opencl→cpu：计划 opencl 时预算 cpu 同族路径，两处检查共用；
+        # 计划为 cpu 时无更底层后端可回退，保持 None 不探测。
+        cpu_sibling: Path | None = None
+        if planned_tag == "opencl":
+            cpu_sibling = self.denoise_cache_path(
+                sha1, strategy, "cpu", size_tag, strength,
+            )
         if planned.exists():
             return planned, None, planned_tag
+        if cpu_sibling is not None and cpu_sibling.exists():
+            return cpu_sibling, None, "cpu"
         # 锁键含 sha1/strategy/planned_tag/size_tag/strength：同参数合并、异参数互不阻塞
         key = f"{sha1}:{strategy}:{planned_tag}:{size_tag}:{strength_q}"
         lock = self._denoise_locks.setdefault(key, asyncio.Lock())
@@ -117,6 +133,8 @@ class ThumbnailGenerator:
             # 等锁期间可能已被另一个请求渲染完：双检避免重复渲染
             if planned.exists():
                 return planned, None, planned_tag
+            if cpu_sibling is not None and cpu_sibling.exists():
+                return cpu_sibling, None, "cpu"
             # CPU-bound: offload to thread；_render_denoise 先把图存到 planned 路径
             result = await asyncio.to_thread(
                 _render_denoise, source_path, is_raw, req, denoiser, planned, quality,
@@ -124,14 +142,18 @@ class ThumbnailGenerator:
             actual_tag = result.backend
             if actual_tag == planned_tag:
                 return planned, result, actual_tag
-            # 回退路径：实际后端与计划不同，按真实标签落盘（双检避免重复写）
+            # 回退路径：实际后端与计划不同，按真实标签落盘。
+            # 原子改名而非 save+unlink：_render_denoise 已把单次编码结果写到 planned，
+            # 同目录 os.replace 既消除二次 JPEG 压缩，也避免两操作之间进程死掉留下
+            # 错标孤儿。actual 已存在则不覆盖（no-clobber），仅丢弃 planned 临时文件。
             actual = self.denoise_cache_path(
-                sha1, strategy, actual_tag, size_tag, strength_tag(strength_q),
+                sha1, strategy, actual_tag, size_tag, strength,
             )
-            if not actual.exists():
+            if actual.exists():
+                planned.unlink(missing_ok=True)
+            else:
                 actual.parent.mkdir(parents=True, exist_ok=True)
-                result.image.save(actual, "JPEG", quality=quality, optimize=True)
-            planned.unlink(missing_ok=True)   # _render_denoise 先写到了 planned 路径
+                planned.replace(actual)
             return actual, result, actual_tag
 
 

@@ -229,17 +229,23 @@ async def test_ensure_denoise_creates_and_caches(tmp_path):
 
 
 async def test_ensure_denoise_distinct_backends_distinct_files(tmp_path):
+    # 非回退差异用例：两个引擎都真实按各自后端产出。opencl 必须先跑——此时还没有
+    # cpu 同族文件，同族探测不会拦截，opencl 引擎真正执行并落 opencl 键；随后 cpu
+    # 请求落 cpu 键。若 cpu 先跑，新同族探测会让之后的 opencl 请求直接命中 cpu 文件
+    # （持续回退的诚实收敛语义，另由 fallback/sustained 用例覆盖），就测不到差异了。
     gen = ThumbnailGenerator(tmp_path / "cache")
     d_cpu = _FakeDenoiser("cpu")
     d_ocl = _FakeDenoiser("opencl")
     req = DenoiseRequest("chroma", 0.5, 1600)
-    p_cpu, _, t_cpu = await gen.ensure_denoise("sha1", "a.jpg", False, req, d_cpu, 85)
     p_ocl, _, t_ocl = await gen.ensure_denoise("sha1", "a.jpg", False, req, d_ocl, 85)
+    p_cpu, _, t_cpu = await gen.ensure_denoise("sha1", "a.jpg", False, req, d_cpu, 85)
     assert p_cpu != p_ocl and t_cpu == "cpu" and t_ocl == "opencl"
 
 
 async def test_ensure_denoise_fallback_writes_cpu_tagged_file(tmp_path):
-    # 计划 opencl，引擎实际回退 cpu：结果必须落 cpu 键，标签与内容一致
+    # 计划 opencl，引擎实际回退 cpu：结果必须落 cpu 键，标签与内容一致；
+    # opencl 计划路径是原子改名前的临时文件，回退后必须消失。二次请求靠 cpu 同族
+    # 探测命中同一文件，引擎不再重跑（持续回退不得逐请求重渲染）。
     gen = ThumbnailGenerator(tmp_path / "cache")
 
     class _FallbackDenoiser(_FakeDenoiser):
@@ -253,9 +259,45 @@ async def test_ensure_denoise_fallback_writes_cpu_tagged_file(tmp_path):
             )
 
     d = _FallbackDenoiser()
-    p, result, tag = await gen.ensure_denoise(
-        "sha1", "a.jpg", False, DenoiseRequest("chroma", 0.5, 1600), d, 85)
+    req = DenoiseRequest("chroma", 0.5, 1600)
+    p, result, tag = await gen.ensure_denoise("sha1", "a.jpg", False, req, d, 85)
     assert tag == "cpu" and p.name == "chroma-cpu-1600-s050.jpg" and result.backend == "cpu"
+    # 原子改名后：cpu 成品留存，计划的 opencl 临时路径不得残留（无错标孤儿）
+    assert p.exists()
+    planned_opencl = gen.denoise_cache_path("sha1", "chroma", "opencl", "1600", "s050")
+    assert not planned_opencl.exists()
+    # 二次请求：cpu 同族缓存命中，返回同一路径、无引擎结果、调用数不变
+    p2, result2, tag2 = await gen.ensure_denoise("sha1", "a.jpg", False, req, d, 85)
+    assert p2 == p and tag2 == "cpu" and result2 is None
+    assert d.calls == 1  # 全程只渲染一次
+
+
+async def test_ensure_denoise_sustained_opencl_fallback_renders_once(tmp_path):
+    # 持续回退（Iris Xe 全尺寸确定性场景）：backend_tag_for 恒返 opencl，而每个
+    # DenoiseResult 都带 backend="cpu"。两次连续请求只允许一次引擎调用，两次都收敛
+    # 到同一 cpu 键文件、标签恒 cpu，且任何时刻都不留 opencl 键文件。
+    gen = ThumbnailGenerator(tmp_path / "cache")
+
+    class _SustainedFallbackDenoiser(_FakeDenoiser):
+        def backend_tag_for(self, strategy):
+            return "opencl"  # 计划永远是 opencl
+
+        def denoise(self, source, is_raw, req):
+            r = super().denoise(source, is_raw, req)
+            return DenoiseResult(
+                r.image, r.applied, r.strategy, r.strength_q, r.rel_noise, backend="cpu",
+            )  # 实际永远回退 cpu
+
+    d = _SustainedFallbackDenoiser()
+    req = DenoiseRequest("chroma", 0.5, 1600)
+    p1, r1, t1 = await gen.ensure_denoise("sha1", "a.jpg", False, req, d, 85)
+    p2, r2, t2 = await gen.ensure_denoise("sha1", "a.jpg", False, req, d, 85)
+    assert d.calls == 1  # 第二次走 cpu 同族探测，引擎绝不重跑
+    assert p1 == p2 and p1.name == "chroma-cpu-1600-s050.jpg" and p1.exists()
+    assert t1 == t2 == "cpu"
+    assert r1 is not None and r2 is None  # 首渲染带结果，同族命中按契约为 None
+    assert not gen.denoise_cache_path(
+        "sha1", "chroma", "opencl", "1600", "s050").exists()
 
 
 async def test_ensure_denoise_distinct_params_distinct_files(tmp_path):
