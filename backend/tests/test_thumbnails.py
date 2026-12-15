@@ -228,6 +228,30 @@ async def test_ensure_denoise_creates_and_caches(tmp_path):
     assert p1.name == "chroma-cpu-1600-s050.jpg"
 
 
+async def test_ensure_denoise_zero_strength_skips_plan_and_uses_cpu_key(tmp_path):
+    # 无工作 → cpu 标签：s000 不解析后端计划（NAFNet 模型/运行时异常不应阻断
+    # no-op），且两种策略都稳定落 cpu 键，二次请求正常命中缓存。
+    gen = ThumbnailGenerator(tmp_path / "cache")
+
+    class _NoopDenoiser(_FakeDenoiser):
+        def backend_tag_for(self, strategy):
+            raise AssertionError("strength=0 不应解析后端计划")
+
+        def denoise(self, source, is_raw, req):
+            self.calls += 1
+            img = PILImage.new("RGB", (320, 240), (10, 20, 30))
+            return DenoiseResult(img, False, req.strategy, 0.0, 0.12, backend="cpu")
+
+    d = _NoopDenoiser()
+    req = DenoiseRequest("nafnet", 0.0, 1600)
+    p1, r1, tag1 = await gen.ensure_denoise("sha1", "a.jpg", False, req, d, 85)
+    p2, r2, tag2 = await gen.ensure_denoise("sha1", "a.jpg", False, req, d, 85)
+    assert p1.name == "nafnet-cpu-1600-s000.jpg" and p1.exists()
+    assert p1 == p2 and tag1 == tag2 == "cpu"
+    assert r1 is not None and r1.applied is False and r2 is None
+    assert d.calls == 1
+
+
 async def test_ensure_denoise_distinct_backends_distinct_files(tmp_path):
     # 非回退差异用例：两个引擎都真实按各自后端产出。opencl 必须先跑——此时还没有
     # cpu 同族文件，同族探测不会拦截，opencl 引擎真正执行并落 opencl 键；随后 cpu

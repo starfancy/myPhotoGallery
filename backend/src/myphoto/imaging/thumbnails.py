@@ -97,9 +97,10 @@ class ThumbnailGenerator:
         None。末位始终是结果文件的真实执行器标签——计划 opencl 但引擎整图
         回退 cpu 时，文件落 cpu 键并返回 "cpu"。
 
-        同族缓存探测（sibling hit）：backend 取值只有 cpu|opencl，唯一回退方向是
-        opencl→cpu。计划为 opencl 时，除计划路径外再探同 sha1/strategy/size/strength
-        的 cpu 同族文件，命中即按 cpu 缓存返回 (sibling, None, "cpu")。这覆盖 Iris Xe
+        同族缓存探测（sibling hit）：chroma 的唯一回退方向是 opencl→cpu（nafnet
+        无自动回退，计划标签即成功产出的实际标签）。计划为 opencl 时，除计划路径
+        外再探同 sha1/strategy/size/strength 的 cpu 同族文件，命中即按 cpu 缓存
+        返回 (sibling, None, "cpu")。这覆盖 Iris Xe
         全尺寸“计划恒 opencl、引擎恒回退 cpu”的确定性持续回退场景——否则 opencl
         路径每次回退都被改名/删除，两个存在性检查恒为假，会逐请求重跑整条 CPU
         管线（20MP 约 36s），cpu 文件沦为只写产物。锁外快路径与锁内双检两处都做
@@ -107,6 +108,9 @@ class ThumbnailGenerator:
 
         裁定限制（不自动升级）：cpu 同族成品一旦存在，之后的 opencl 计划请求恒被
         该探测短路，即使 GPU 已恢复也不会自动重渲染升级；重置手段是 admin 清缓存。
+
+        strength_q == 0 时不做任何推理：planned_tag 直接取 cpu，不调用
+        backend_tag_for（NAFNet 无需解析计划）；两种策略的 s000 都稳定落 cpu 键。
         """
         from myphoto.services.denoiser import quantize_strength, strength_tag
         # 强度先量化到 5 档，路径与锁键共用此值：同档不同原始强度（如 0.49/0.51
@@ -115,7 +119,7 @@ class ThumbnailGenerator:
         strength = strength_tag(strength_q)
         size_tag = "1600" if req.size == 1600 else "full"
         strategy = req.strategy
-        planned_tag = denoiser.backend_tag_for(strategy)
+        planned_tag = "cpu" if strength_q <= 0.0 else denoiser.backend_tag_for(strategy)
 
         planned = self.denoise_cache_path(sha1, strategy, planned_tag, size_tag, strength)
         # 唯一回退方向 opencl→cpu：计划 opencl 时预算 cpu 同族路径，两处检查共用；

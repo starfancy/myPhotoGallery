@@ -530,15 +530,29 @@ def test_denoise_nafnet_unavailable_409(env):
     assert r.json()["error"]["code"] == "strategy_unavailable"
 
 
-def test_denoise_nafnet_stub_present_still_409(env):
-    # 占位 ONNX 存在时路由文件门控放行：引擎入口的无条件抛错必须经路由转译为
-    # 409 strategy_unavailable，而不是 200 no-op（否则毒化 nafnet 缓存文件名）。
+def test_denoise_nafnet_stub_present_still_409(env, monkeypatch):
+    # 占位 ONNX 存在时路由文件门控与 plan 解析均放行：runner 初始化失败翻译为
+    # NafnetUnavailable，经路由转译为 409 strategy_unavailable，而不是 200
+    # no-op（否则毒化 nafnet 缓存文件名）。_build_session 打桩避免真实 OpenVINO
+    # 读取坏 ONNX（慢且依赖原生运行时）。
+    from myphoto.services.denoise import facade
+    from myphoto.services.denoise import nafnet as nafnet_mod
+
     c, iid, _ = env
     denoiser = c.app.state.denoiser
     stub = denoiser.models_dir / "denoise" / "nafnet-sidd-w32.onnx"
     stub.parent.mkdir(parents=True, exist_ok=True)
     stub.write_bytes(b"stub")
     assert denoiser.nafnet_available() is True
+    monkeypatch.setattr(
+        facade, "resolve_nafnet_plan",
+        lambda device, path: nafnet_mod.NafnetPlan("openvino", None),
+    )
+
+    def _bad_session(*args, **kwargs):
+        raise RuntimeError("bad ONNX stub")
+
+    monkeypatch.setattr(nafnet_mod, "_build_session", _bad_session)
 
     r = c.get(
         f"/api/image/{iid}/denoise",

@@ -137,17 +137,106 @@ def test_denoiser_nafnet_request_raises_when_unavailable(tmp_path):
         d.denoise("x.jpg", False, DenoiseRequest("nafnet", 0.5, 1600))
 
 
-def test_denoiser_nafnet_raises_even_when_model_file_present(tmp_path):
-    # spec §6.2：NAFNet 推理在 v1 未实现，即使占位 ONNX 存在（导出脚本恰好生成
-    # 该路径）也必须在引擎入口无条件抛 StrategyUnavailable，不得静默回退 no-op。
+def test_denoiser_nafnet_stub_model_runner_init_failure_raises_unavailable(
+    tmp_path, monkeypatch,
+):
+    # 占位 ONNX 能通过文件门控与 plan 解析，但 runner 懒初始化时 _build_session
+    # 失败：异常必须翻译为 NafnetUnavailable（StrategyUnavailable 子类）向上传播，
+    # 由路由映射 409，绝不静默回退 chroma。
+    from myphoto.services.denoise import facade
+    from myphoto.services.denoise import nafnet as nafnet_mod
+
     models = tmp_path / "models"
     onnx = models / "denoise" / "nafnet-sidd-w32.onnx"
     onnx.parent.mkdir(parents=True)
     onnx.write_bytes(b"stub")
-    d = Denoiser(models)
+    monkeypatch.setattr(
+        facade, "resolve_nafnet_plan",
+        lambda device, path: nafnet_mod.NafnetPlan("openvino", None),
+    )
+
+    def _bad_session(*args, **kwargs):
+        raise RuntimeError("bad ONNX stub")
+
+    monkeypatch.setattr(nafnet_mod, "_build_session", _bad_session)
+    fake = PILImage.new("RGB", (320, 240), (90, 90, 90))
+    monkeypatch.setattr(facade, "load_pil_image", lambda *a, **k: fake.copy())
+
+    d = facade.Denoiser(models)
     assert d.nafnet_available() is True          # 文件门控保持只查存在性
+    with pytest.raises(nafnet_mod.NafnetUnavailable) as ei:
+        d.denoise("x.jpg", False, DenoiseRequest("nafnet", 0.5, 1600))
+    assert isinstance(ei.value.__cause__, RuntimeError)
+
+
+def test_nafnet_409_when_model_missing(tmp_path):
+    d = Denoiser(tmp_path / "models")
+    assert d.nafnet_available() is False
     with pytest.raises(StrategyUnavailable):
         d.denoise("x.jpg", False, DenoiseRequest("nafnet", 0.5, 1600))
+
+
+def test_nafnet_renders_via_runner_and_tags_backend(tmp_path, monkeypatch):
+    from myphoto.services.denoise import facade
+    models = tmp_path / "models" / "denoise"
+    models.mkdir(parents=True)
+    (models / "nafnet-sidd-w32.onnx").write_bytes(b"stub")
+    monkeypatch.setattr(
+        facade, "resolve_nafnet_plan",
+        lambda device, path: facade.NafnetPlan("ort-cuda", None),
+    )
+
+    class _FakeRunner:
+        backend_tag = "ort-cuda"
+        def __init__(self, path, plan): pass
+        def render(self, image, strength_q):
+            return image
+    monkeypatch.setattr(facade, "NafnetRunner", _FakeRunner)
+    fake = PILImage.new("RGB", (320, 240), (90, 90, 90))
+    monkeypatch.setattr(facade, "load_pil_image", lambda *a, **k: fake.copy())
+
+    d = facade.Denoiser(tmp_path / "models")
+    res = d.denoise("x.jpg", False, DenoiseRequest("nafnet", 0.5, 1600))
+    assert res.strategy == "nafnet" and res.backend == "ort-cuda" and res.applied is True
+
+
+def test_backend_tag_for_nafnet_reflects_plan(tmp_path, monkeypatch):
+    from myphoto.services.denoise import facade
+    models = tmp_path / "models" / "denoise"
+    models.mkdir(parents=True)
+    (models / "nafnet-sidd-w32.onnx").write_bytes(b"stub")
+    monkeypatch.setattr(facade, "resolve_nafnet_plan",
+                        lambda device, path: facade.NafnetPlan("openvino", None))
+    d = facade.Denoiser(tmp_path / "models")
+    assert d.backend_tag_for("nafnet") == "openvino"
+
+
+def test_nafnet_zero_strength_skips_plan_and_runner(tmp_path, monkeypatch):
+    # 与 chroma 同一裁定：strength=0 无任何推理，backend 恒 cpu；不得解析计划
+    # （模型损坏/环境缺栈时 s000 仍可用），也不得构造 runner。
+    from myphoto.services.denoise import facade
+
+    models = tmp_path / "models"
+    onnx = models / "denoise" / "nafnet-sidd-w32.onnx"
+    onnx.parent.mkdir(parents=True)
+    onnx.write_bytes(b"stub")
+
+    def _no_plan(*args, **kwargs):
+        raise AssertionError("strength=0 不应解析 NAFNet 计划")
+
+    class _NoRunner:
+        def __init__(self, *args, **kwargs):
+            raise AssertionError("strength=0 不应构造 NAFNet runner")
+
+    monkeypatch.setattr(facade, "resolve_nafnet_plan", _no_plan)
+    monkeypatch.setattr(facade, "NafnetRunner", _NoRunner)
+    fake = PILImage.new("RGB", (320, 240), (90, 90, 90))
+    monkeypatch.setattr(facade, "load_pil_image", lambda *a, **k: fake.copy())
+
+    d = facade.Denoiser(models)
+    res = d.denoise("x.jpg", False, DenoiseRequest("nafnet", 0.0, 1600))
+    assert res.strategy == "nafnet" and res.strength_q == 0.0
+    assert res.applied is False and res.backend == "cpu"
 
 
 def test_denoiser_backend_tag_for_chroma(monkeypatch, tmp_path):

@@ -1,4 +1,5 @@
-"""降噪引擎门面：chroma-split 按计划选路 OpenCL/CPU，OCL 硬异常整图回退 CPU。"""
+"""降噪引擎门面：chroma-split 按计划选路 OpenCL/CPU（OCL 硬异常整图回退 CPU），
+NAFNet 按计划选路 ORT-CUDA/OpenVINO/ORT-CPU。"""
 from __future__ import annotations
 
 import logging
@@ -15,6 +16,12 @@ from .chroma_ocl import (
     ChromaPlan,
     resolve_chroma_plan,
 )
+from .nafnet import (
+    NafnetPlan,
+    NafnetRunner,
+    NafnetUnavailable,
+    resolve_nafnet_plan,
+)
 from .pure import _to_uint8, quantize_strength, relative_noise
 from .types import (
     DenoiseRequest,
@@ -28,9 +35,10 @@ log = logging.getLogger("myphoto.denoiser")
 
 
 class Denoiser:
-    """chroma 始终可用（cv2 为声明依赖）；NAFNet 查模型文件。
+    """chroma 始终可用（cv2 为声明依赖）；NAFNet 按模型文件门控。
 
-    chroma 执行计划（OpenCL/CPU）在首请求时惰性解析一次，OCL 执行器同样懒构造。
+    chroma 执行计划（OpenCL/CPU）与 NAFNet 计划（ORT-CUDA/OpenVINO）均在首次
+    需要时惰性解析并缓存；OCL 执行器与 NAFNet runner 同样懒构造。
     """
 
     def __init__(
@@ -44,17 +52,36 @@ class Denoiser:
         self.chroma_device = chroma_device
         self._chroma_plan: ChromaPlan | None = None
         self._ocl_executor: ChromaOclExecutor | None = None
+        self._nafnet_plan: NafnetPlan | None = None
+        # 注意：不能命名为 _nafnet_runner，否则实例属性会遮蔽同名懒构造方法
+        self._nafnet_runner_instance: NafnetRunner | None = None
 
-    # ---- 计划惰性解析（首请求一次）----
+    # ---- 计划惰性解析（首请求一次，成功后缓存）----
     def _plan(self) -> ChromaPlan:
         if self._chroma_plan is None:
             self._chroma_plan = resolve_chroma_plan(self.chroma_device)
         return self._chroma_plan
 
+    def _nafnet_plan_resolved(self) -> NafnetPlan:
+        if self._nafnet_plan is None:
+            model_path = self.models_dir / "denoise" / "nafnet-sidd-w32.onnx"
+            self._nafnet_plan = resolve_nafnet_plan(self.device, model_path)
+        return self._nafnet_plan
+
     def backend_tag_for(self, strategy: str) -> str:
         if strategy == "chroma":
             return self._plan().backend      # opencl | cpu
-        return "cpu"                          # Phase 4 覆写为 nafnet 计划标签
+        if strategy == "nafnet":
+            return self._nafnet_plan_resolved().backend
+        return "cpu"                          # 防御默认（路由已先校验策略）
+
+    def _nafnet_runner(self) -> NafnetRunner:
+        if self._nafnet_runner_instance is None:
+            model_path = self.models_dir / "denoise" / "nafnet-sidd-w32.onnx"
+            self._nafnet_runner_instance = NafnetRunner(
+                model_path, self._nafnet_plan_resolved(),
+            )
+        return self._nafnet_runner_instance
 
     def chroma_available(self) -> bool:
         return True
@@ -80,13 +107,11 @@ class Denoiser:
     def denoise(self, source: str, is_raw: bool, req: DenoiseRequest) -> DenoiseResult:
         if req.strategy not in VALID_STRATEGIES:
             raise StrategyUnavailable(self.unavailable_reason(req.strategy) or "bad strategy")
-        # spec §6.2：NAFNet 推理在本阶段尚未实现，无论模型文件是否存在都于入口
-        # 无条件抛错（文件存在时 unavailable_reason 返回 None，走兜底文案）。
-        # nafnet_available()/文件门控保持原样，后续期接入推理时翻转本守卫即可。
-        if req.strategy == "nafnet":          # Phase 4 移除本守卫
-            raise StrategyUnavailable(
-                self.unavailable_reason("nafnet") or "NAFNet 推理尚未实现"
-            )
+        # 已确定请求 nafnet 且模型缺失：解码前直接 409，避免为必然失败的请求
+        # 做无用解码。文件存在但运行栈/模型损坏由 runner 初始化抛
+        # NafnetUnavailable（StrategyUnavailable 子类），不在此吞掉或回退。
+        if req.strategy == "nafnet" and not self.nafnet_available():
+            raise StrategyUnavailable(self.unavailable_reason("nafnet"))
 
         strength_q = quantize_strength(req.strength)
         try:
@@ -97,10 +122,16 @@ class Denoiser:
         if req.size == PREVIEW_LONG_EDGE:
             image.thumbnail((PREVIEW_LONG_EDGE, PREVIEW_LONG_EDGE), PILImage.Resampling.LANCZOS)
         if strength_q <= 0.0:
-            # NAFNet 在本阶段已于入口无条件抛错，此处仅保留 strength=0 的 no-op 短路
-            # 空操作无执行器运行，后端恒 cpu（缓存键/ETag 不随 chroma_device 配置漂移）
+            # 空操作无执行器运行，两种策略后端恒 cpu（缓存键/ETag 不随设备配置
+            # 漂移），且不解析任何后端计划、不构造 runner。
             return DenoiseResult(image, False, req.strategy, strength_q, rel_noise,
                                  backend="cpu")
+
+        if req.strategy == "nafnet":
+            runner = self._nafnet_runner()
+            out_img = runner.render(image, strength_q)
+            return DenoiseResult(out_img, True, "nafnet", strength_q, rel_noise,
+                                 backend=runner.backend_tag)
 
         if self._plan().backend == "opencl":
             try:
