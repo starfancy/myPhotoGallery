@@ -1878,4 +1878,74 @@ describe("FilterPreviewView", () => {
       vi.unstubAllGlobals()
     })
   })
+
+  // ---- 降噪执行状态角标（spec §10.5）：可控延迟的 denoise fetch，让在途中间态可断言 ----
+  function deferredDenoiseFetch(initialRelNoise = "0.004") {
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const fetchFn = vi.fn(async (url: string) => {
+      if (url === "/api/luts") {
+        return {
+          ok: true,
+          json: async () => [
+            { group: "synthetic", items: [{ slug: "warm", label: "暖色调", sort_order: 0 }] },
+          ],
+        }
+      }
+      if (String(url).includes("/cube")) {
+        return { ok: true, text: async () => "LUT_3D_SIZE 1\n0.1 0.2 0.3" }
+      }
+      if (String(url).includes("/denoise")) {
+        await gate
+        return okImageResponse(initialRelNoise)
+      }
+      return okImageResponse(null)
+    })
+    return { fetchFn, release }
+  }
+
+  describe("降噪执行状态角标", () => {
+    it("fit-reload 在途：spinner+场景文案+秒数递增+8s 慢提示，完成后角标消失", async () => {
+      vi.useFakeTimers()
+      try {
+        const imageUrls: string[] = []
+        recordingImage(imageUrls)
+        stubUrl()
+        const { fetchFn, release } = deferredDenoiseFetch()
+        vi.stubGlobal("fetch", fetchFn)
+        const w = mount(FilterPreviewView)
+        await flushPromises()
+        const panel = await openAdjustPanel(w)
+
+        panel.vm.$emit("update:denoise", { ...DENOISE_ON })
+        await flushPromises() // 卡在 gate 上：角标应已挂载、旧画面保留
+
+        const badge = w.get('[data-test="source-loading"]')
+        expect(badge.attributes("role")).toBe("status")
+        expect(badge.find(".fp-spinner").exists()).toBe(true)
+        expect(badge.text()).toContain("降噪预览生成中")
+        expect(badge.text()).toContain("0s")
+
+        vi.advanceTimersByTime(3000)
+        await flushPromises()
+        expect(badge.text()).toContain("3s")
+        expect(badge.text()).not.toContain("请稍候")
+
+        vi.advanceTimersByTime(5000)
+        await flushPromises()
+        expect(badge.text()).toContain("8s")
+        expect(badge.text()).toContain("请稍候")
+
+        release()
+        await flushPromises()
+        expect(w.find('[data-test="source-loading"]').exists()).toBe(false)
+      } finally {
+        // 本文件无全局 afterEach 恢复定时器，必须就地还原（对齐既有直方图测试的 try/finally）
+        vi.useRealTimers()
+        vi.unstubAllGlobals()
+      }
+    })
+  })
 })

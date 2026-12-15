@@ -140,9 +140,18 @@
           />
         </div>
         <div v-if="fallbackMsg" class="fp-fallback">{{ fallbackMsg }}</div>
-        <!-- 降噪图源切换中的非阻塞角标：保留旧画面，不挂起交互 -->
-        <div v-if="sourceLoading" class="fp-source-loading" data-test="source-loading">
-          降噪图加载中...
+        <!-- 降噪执行状态角标：非阻塞，旧画面保留到新纹理落地；真实进度/取消见 spec §2 -->
+        <div
+          v-if="denoiseWaitView"
+          class="fp-source-loading"
+          data-test="source-loading"
+          role="status"
+          aria-live="polite"
+        >
+          <span class="fp-spinner" aria-hidden="true"></span>
+          <span class="fp-status-base">{{ denoiseWaitView.base }}</span>
+          <span class="fp-status-seconds" aria-hidden="true">· {{ denoiseWaitView.seconds }}s</span>
+          <span v-if="denoiseWaitView.slow" class="fp-status-slow">{{ denoiseWaitView.slow }}</span>
         </div>
         <div v-if="isLocal && !rendererReady && !fallbackMsg" class="fp-fallback">
           从上方"选择本地图片"按钮选一张照片，或直接把图片拖到页面（多张时只打开第一张），纯前端处理，不上传服务器
@@ -290,6 +299,12 @@ import {
   isLowRelNoise,
   type DenoiseState,
 } from "../lib/adjustments/denoise"
+import {
+  SLOW_HINT_AFTER_MS,
+  WAIT_BASE_TEXT,
+  WAIT_SLOW_TEXT,
+  useDenoiseStatus,
+} from "../lib/adjustments/denoiseStatus"
 
 const route = useRoute()
 const isLocal = route.query.local === "1"
@@ -540,8 +555,25 @@ const previewTier = ref<"fit" | "full">("fit")
 const tierLoading = ref(false)
 const fullSizeImg = ref<HTMLImageElement | null>(null)
 const fullSizeBytes = ref<ArrayBuffer | null>(null)
-// 降噪图源切换的非阻塞加载态：加载中保留旧画面，仅给角标指示，不挂起交互
-const sourceLoading = ref(false)
+// 降噪执行状态角标：三类等待（适屏换源/100% 档/导出准备）共用一个 composable，
+// 仅 isDenoiseActive 时挂载；代次 token 保证旧请求的 finally 不清新角标
+const {
+  status: denoiseWait,
+  begin: beginDenoiseWait,
+  end: endDenoiseWait,
+  dispose: disposeDenoiseWait,
+} = useDenoiseStatus()
+/** 模板展示模型：a11y 拆分——秒数 span 加 aria-hidden，SR 只听场景文案与慢提示 */
+const denoiseWaitView = computed(() => {
+  const kind = denoiseWait.value.kind
+  if (!denoiseWait.value.active || !kind) return null
+  return {
+    base: WAIT_BASE_TEXT[kind],
+    seconds: Math.floor(denoiseWait.value.elapsedMs / 1000),
+    slow:
+      denoiseWait.value.elapsedMs >= SLOW_HINT_AFTER_MS ? WAIT_SLOW_TEXT[kind] : null,
+  }
+})
 /** 本会话从 X-Rel-Noise 头学到的相对噪声值；缓存命中无头时保留已学值，不清空 */
 const learnedRelNoise = ref<number | null>(null)
 /** 低噪声提示：阈值口径与后端 config.py relnoise_hint_threshold 默认值对齐 */
@@ -728,7 +760,8 @@ async function reloadSourceImage(): Promise<void> {
   }
   if (!renderer || imageId === null) return
   const token = ++sourceLoadToken
-  sourceLoading.value = true
+  // 仅降噪激活时挂角标；关闭降噪/全部复位触发的普通图源回载静默
+  const waitToken = isDenoiseActive(denoise.value) ? beginDenoiseWait("fit-reload") : null
   try {
     await applySources(token)
   } catch (err) {
@@ -745,7 +778,8 @@ async function reloadSourceImage(): Promise<void> {
       }
     }
   } finally {
-    if (token === sourceLoadToken && !cancelled) sourceLoading.value = false
+    // end 自带代次守卫：旧代次先完成是空操作，不会清掉新角标；卸载后 dispose 已 bump 代次
+    if (waitToken !== null) endDenoiseWait(waitToken)
   }
 }
 
@@ -816,6 +850,7 @@ function fitCanvas(): void {
 onUnmounted(() => {
   cancelled = true
   disposed = true
+  disposeDenoiseWait()
   if (histogramTimer !== null) window.clearTimeout(histogramTimer)
   stageResizeObserver?.disconnect()
   stageResizeObserver = null
@@ -1505,12 +1540,22 @@ async function renderThumbs() {
 .fp-fallback {
   position: absolute; padding: 24px; color: #f87171; text-align: center;
 }
-/* 降噪图源加载角标：非阻塞，旧画面保留到新纹理落地 */
+/* 降噪执行状态角标：非阻塞，旧画面保留到新纹理落地 */
 .fp-source-loading {
   position: absolute; top: 12px; right: 12px; z-index: 10;
-  padding: 4px 10px; border-radius: 6px;
+  display: flex; align-items: center; gap: 6px;
+  padding: 6px 12px; border-radius: 999px;
   background: rgba(59, 130, 246, 0.18); border: 1px solid #3b82f6;
   color: #93c5fd; font-size: 12px; pointer-events: none;
+}
+.fp-spinner {
+  width: 12px; height: 12px; flex: none; border-radius: 50%;
+  border: 2px solid rgba(147, 197, 253, 0.35);
+  border-top-color: #93c5fd;
+  animation: fp-spin 0.8s linear infinite;
+}
+@keyframes fp-spin {
+  to { transform: rotate(360deg); }
 }
 .fp-controls {
   display: flex; gap: 16px; align-items: center;
