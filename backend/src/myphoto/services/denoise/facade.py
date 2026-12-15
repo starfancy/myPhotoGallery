@@ -19,7 +19,6 @@ from .chroma_ocl import (
 from .nafnet import (
     NafnetPlan,
     NafnetRunner,
-    NafnetUnavailable,
     resolve_nafnet_plan,
 )
 from .pure import _to_uint8, quantize_strength, relative_noise
@@ -37,8 +36,8 @@ log = logging.getLogger("myphoto.denoiser")
 class Denoiser:
     """chroma 始终可用（cv2 为声明依赖）；NAFNet 按模型文件门控。
 
-    chroma 执行计划（OpenCL/CPU）与 NAFNet 计划（ORT-CUDA/OpenVINO）均在首次
-    需要时惰性解析并缓存；OCL 执行器与 NAFNet runner 同样懒构造。
+    chroma 执行计划（opencl/cpu）与 NAFNet 计划（ort-cuda/openvino/ort-cpu）均在
+    首次需要时惰性解析，成功后缓存；OCL 执行器与 NAFNet runner 同样懒构造。
     """
 
     def __init__(

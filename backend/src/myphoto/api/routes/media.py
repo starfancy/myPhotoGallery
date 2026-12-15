@@ -179,6 +179,41 @@ async def render_raw_image(
     )
 
 
+@router.get("/denoise/capabilities")
+async def denoise_capabilities(
+    request: Request,
+    _user: User = Depends(current_user),
+):
+    """降噪能力清单：编辑器挂载时拉一次，决定策略下拉项。普通登录用户可读。"""
+    denoiser = request.app.state.denoiser
+    enabled = bool(request.app.state.denoise_enabled)
+    strategies: list[dict] = []
+    plans: dict[str, str | None] = {"chroma": None, "nafnet": None}
+
+    chroma_backend = denoiser.backend_tag_for("chroma")
+    strategies.append({
+        "name": "chroma", "available": True, "backend": chroma_backend,
+    })
+    plans["chroma"] = chroma_backend
+
+    # 模型缺失时隐藏 NAFNet（不进入 strategies），但 plans.nafnet 仍以 null
+    # 占位；只有文件已部署、计划解析失败时才列出 available=false 及原因。
+    if denoiser.nafnet_available():
+        try:
+            naf_backend = denoiser.backend_tag_for("nafnet")
+        except Exception as exc:  # NafnetUnavailable 等：能力清单降级，绝不 500
+            strategies.append({
+                "name": "nafnet", "available": False, "reason": str(exc),
+            })
+        else:
+            strategies.append({
+                "name": "nafnet", "available": True, "backend": naf_backend,
+            })
+            plans["nafnet"] = naf_backend
+
+    return {"enabled": enabled, "strategies": strategies, "plans": plans}
+
+
 @router.get("/image/{image_id}/denoise")
 async def denoise_image(
     image_id: int,
@@ -188,7 +223,7 @@ async def denoise_image(
     size: str = Query("1600"),
     _user: User = Depends(current_user),
 ):
-    """参数化降噪 JPEG（chroma 主力；nafnet 预留门控）。
+    """参数化降噪 JPEG（chroma 始终可用；nafnet 按模型文件门控并懒加载执行）。
 
     结果为源字节 + (strategy, size, 量化强度) 的纯函数，永久缓存。
     """
@@ -214,7 +249,8 @@ async def denoise_image(
     if not request.app.state.denoise_enabled:
         raise AppError("strategy_unavailable", 409, "降噪功能已在配置中关闭")
 
-    # 4) NAFNet 仅门控不推理：模型未部署时 409，原因由引擎给出
+    # 4) NAFNet 模型文件门控：未部署时直接 409；已部署则继续走懒加载执行，
+    #    计划不可能或 runner 初始化失败由引擎抛 NafnetUnavailable（下方映射 409）
     denoiser = request.app.state.denoiser
     if strategy == "nafnet" and not denoiser.nafnet_available():
         raise AppError(
@@ -238,8 +274,8 @@ async def denoise_image(
     gen = request.app.state.thumbnails
     try:
         # ensure_denoise 不转译引擎异常：ImageDecodeError 会原样穿过 to_thread，
-        # 与 ThumbnailError 一并在此映射为 500；StrategyUnavailable（如本阶段
-        # 被引擎无条件拒绝的 NAFNet，模型占位文件存在时于此变得可达）映射为 409。
+        # 与 ThumbnailError 一并在此映射为 500；StrategyUnavailable（NAFNet 模型
+        # 缺失、计划不可能或 runner 初始化失败）映射为 409 strategy_unavailable。
         out, result, backend_tag = await gen.ensure_denoise(
             img.sha1, str(src), bool(img.is_raw), req, denoiser, quality,
         )

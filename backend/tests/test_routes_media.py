@@ -600,3 +600,56 @@ def test_denoise_disabled_returns_409(client_two_galleries, monkeypatch):
     r = c.get(f"/api/image/{iid}/denoise")
     assert r.status_code == 409
     assert r.json()["error"]["code"] == "strategy_unavailable"
+
+
+# ---- 能力清单 GET /api/denoise/capabilities ----
+
+
+def test_denoise_capabilities_default_chroma_only(env):
+    c, _, _ = env
+    r = c.get("/api/denoise/capabilities")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["enabled"] is True
+    names = {s["name"]: s for s in body["strategies"]}
+    assert set(names) == {"chroma"}
+    assert names["chroma"]["available"] is True
+    assert names["chroma"]["backend"] in ("cpu", "opencl")
+    assert body["plans"]["chroma"] in ("cpu", "opencl")
+
+
+def test_denoise_capabilities_requires_auth(tmp_path):
+    # 仓库无 client_no_auth fixture；照 test_routes_search/test_routes_exif 的
+    # 未登录裸 TestClient 写法：无 session cookie 时 current_user 直接 401，
+    # 不会进入 lan_only 的 403 分支。
+    app = build_app(config_path=str(tmp_path / "config.toml"))
+    with TestClient(app) as c:
+        r = c.get("/api/denoise/capabilities")
+        assert r.status_code in (401, 403)
+
+
+def test_denoise_capabilities_nafnet_plan_failure_degrades(env, monkeypatch):
+    # 模型文件存在（因此 strategies 中出现 nafnet），但计划解析失败：
+    # 端点必须 200 降级为 available=false + reason，plans.nafnet=None，绝不 500。
+    from myphoto.services.denoise import facade
+    from myphoto.services.denoise.nafnet import NafnetUnavailable
+
+    c, _, _ = env
+    denoiser = c.app.state.denoiser
+    stub = denoiser.models_dir / "denoise" / "nafnet-sidd-w32.onnx"
+    stub.parent.mkdir(parents=True, exist_ok=True)
+    stub.write_bytes(b"stub")
+
+    def _raise_unavailable(device, model_path):
+        raise NafnetUnavailable("模拟无 CUDA EP")
+
+    monkeypatch.setattr(facade, "resolve_nafnet_plan", _raise_unavailable)
+
+    r = c.get("/api/denoise/capabilities")
+    assert r.status_code == 200
+    body = r.json()
+    names = {s["name"]: s for s in body["strategies"]}
+    assert names["chroma"]["available"] is True
+    assert names["nafnet"]["available"] is False
+    assert "模拟" in names["nafnet"]["reason"]
+    assert body["plans"]["nafnet"] is None
