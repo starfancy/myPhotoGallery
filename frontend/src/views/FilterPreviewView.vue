@@ -64,7 +64,7 @@
               :model-value="adjustParams"
               :dirty="dirty"
               :denoise="denoise"
-              :available-strategies="isLocal ? [] : ['chroma']"
+              :available-strategies="isLocal ? [] : availableStrategies"
               :rel-noise-hint="relNoiseHint"
               @update:modelValue="onAdjustUpdate"
               @reset-field="onResetField"
@@ -300,6 +300,10 @@ import {
   type DenoiseState,
 } from "../lib/adjustments/denoise"
 import {
+  availableStrategyNames,
+  fetchDenoiseCapabilities,
+} from "../lib/adjustments/denoiseCapabilities"
+import {
   SLOW_HINT_AFTER_MS,
   WAIT_BASE_TEXT,
   WAIT_SLOW_TEXT,
@@ -348,6 +352,8 @@ const {
   setDenoiseStrength,
   resetDenoise,
 } = useAdjustments()
+// 挂载能力清单前/请求失败均回退 chroma；本地模式由模板强制空列表隐藏降噪块
+const availableStrategies = ref<string[]>(["chroma"])
 const histogram = ref<Histogram | null>(null)
 let histogramTimer: number | null = null
 /** 卸载后置位：让挂起的 rAF/直方图 setTimeout 回调短路，避免卸载后操作已释放的 GL */
@@ -674,6 +680,22 @@ let sourceLoadToken = 0
  */
 let sourceRefreshPending = false
 
+/** 保留失败响应的状态与请求 URL 中的策略，供 reload 做精确降级，不读取可变的当前策略。 */
+class DenoiseFetchError extends Error {
+  readonly status: number
+  readonly strategy: string | null
+
+  constructor(status: number, url: string) {
+    super(`fetch failed: ${status}`)
+    this.name = "DenoiseFetchError"
+    this.status = status
+    const queryIndex = url.indexOf("?")
+    this.strategy = queryIndex === -1
+      ? null
+      : new URLSearchParams(url.slice(queryIndex + 1)).get("strategy")
+  }
+}
+
 /** 按当前 denoise 状态与档位计算图源 URL（降噪关闭时与历史 URL 逐字相等） */
 function sourceUrl(size: "1600" | "full"): string {
   return editorSourceUrl({
@@ -704,7 +726,7 @@ async function fetchSourceImage(
   url: string,
 ): Promise<{ img: HTMLImageElement; bytes: ArrayBuffer }> {
   const res = await fetch(url)
-  if (!res.ok) throw new Error(`fetch failed: ${res.status}`)
+  if (!res.ok) throw new DenoiseFetchError(res.status, url)
   noteRelNoiseHeader(res)
   const bytes = await res.arrayBuffer()
   const objectUrl = URL.createObjectURL(new Blob([bytes]))
@@ -770,7 +792,26 @@ async function reloadSourceImage(): Promise<void> {
   } catch (err) {
     // 卸载或已被更新代次取代：不弹假 alert、不改状态
     if (cancelled || token !== sourceLoadToken) return
-    console.warn(err)
+    let failure = err
+    if (
+      err instanceof DenoiseFetchError &&
+      err.status === 409 &&
+      err.strategy === "nafnet"
+    ) {
+      // 能力竞态（部署变化/模型缺失）：保持开启与强度，仅降级策略并在同一代次重试。
+      // 策略取自失败 URL；重试使用 chroma，因此不会再次进入该分支形成循环。
+      window.alert("深度降噪当前不可用，已切换为色度分离降噪")
+      denoise.value = { ...denoise.value, strategy: "chroma" }
+      try {
+        await applySources(token)
+        return
+      } catch (retryErr) {
+        if (cancelled || token !== sourceLoadToken) return
+        // chroma 重试也失败：把本次重试错误交给下方通用降级，原 409 不重复处理
+        failure = retryErr
+      }
+    }
+    console.warn(failure)
     window.alert("降噪图片加载失败，已恢复原图")
     setDenoiseEnabled(false)
     try {
@@ -786,16 +827,19 @@ async function reloadSourceImage(): Promise<void> {
   }
 }
 
-/** AdjustPanel update:denoise：enabled 翻转立即换源；仅 strength 变化（拖动 input）不请求 */
+/** AdjustPanel update:denoise：enabled 翻转/激活态切策略立即换源；仅 strength 变化不请求 */
 function onDenoiseUpdate(next: DenoiseState): void {
   const enabledChanged = next.enabled !== denoise.value.enabled
-  if (next.strategy !== denoise.value.strategy) {
+  const strategyChanged = next.strategy !== denoise.value.strategy
+  if (strategyChanged) {
     denoise.value = { ...denoise.value, strategy: next.strategy }
   }
   // 走 composable setter：enabled 原样落地，strength 内部量化吸附到 5 档
   setDenoiseEnabled(next.enabled)
   setDenoiseStrength(next.strength)
-  if (enabledChanged) void reloadSourceImage()
+  if (enabledChanged || (strategyChanged && isDenoiseActive(denoise.value))) {
+    void reloadSourceImage()
+  }
 }
 
 /** 滑块松手/双击的无 payload commit 信号：此刻才发起图源请求（松手防抖） */
@@ -1313,6 +1357,11 @@ onMounted(async () => {
   // 2. gallery 模式：加载 1600 缩略图。本地模式：等用户选图（onPickLocal）。
   // 挂载时降噪默认关闭，editorSourceUrl 原样返回 thumb1600Url（回归保护）
   if (!isLocal) {
+    // 能力清单独立于图源/LUT 加载：即使后续 /api/luts 失败 return，也不影响策略入口
+    void fetchDenoiseCapabilities().then((caps) => {
+      if (cancelled) return
+      availableStrategies.value = availableStrategyNames(caps)
+    })
     try {
       const img = await loadImage(
         editorSourceUrl({

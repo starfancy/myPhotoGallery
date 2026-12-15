@@ -141,6 +141,17 @@ function lutsAwareFetch() {
   })
 }
 
+// 在 LUT/图片响应之外养活 capabilities；未定制的请求仍走原 helper，行为不变
+function capsAwareFetch(caps: unknown) {
+  const base = lutsAwareFetch()
+  return vi.fn(async (url: string) => {
+    if (url === "/api/denoise/capabilities") {
+      return { ok: true, json: async () => caps }
+    }
+    return base(url)
+  })
+}
+
 // 记录所有 new Image() 的 src：非降噪图源直链（thumb/objectURL）都留痕，供 URL 逐字断言
 function recordingImage(imageUrls: string[]) {
   vi.stubGlobal("Image", class {
@@ -214,6 +225,14 @@ async function openAdjustPanel(w: ReturnType<typeof mount>) {
 }
 
 const DENOISE_ON = { enabled: true, strategy: "chroma" as const, strength: 0.5 }
+const DENOISE_CAPS = {
+  enabled: true,
+  strategies: [
+    { name: "chroma", available: true, backend: "cpu" },
+    { name: "nafnet", available: true, backend: "openvino" },
+  ],
+  plans: { chroma: "cpu", nafnet: "openvino" },
+}
 
 // 前序用例的 vi.unstubAllGlobals 会清掉文件级 Image/URL 桩，新用例按需补齐
 function stubLandscapeImage() {
@@ -864,11 +883,15 @@ describe("FilterPreviewView", () => {
     vi.unstubAllGlobals()
   })
 
-  // 剔掉 /api/luts 与 /cube 的 LUT 流量，只统计图片源 fetch
-  function imageFetchUrls(fetchFn: ReturnType<typeof lutsAwareFetch>): string[] {
+  // 剔掉 LUT 与 capabilities 流量，只统计图片源 fetch；结构类型兼容各包装 mock
+  function imageFetchUrls(fetchFn: { mock: { calls: unknown[][] } }): string[] {
     return fetchFn.mock.calls
       .map((c) => String(c[0]))
-      .filter((u) => !u.includes("/api/luts") && !u.includes("/cube"))
+      .filter((u) =>
+        !u.includes("/api/luts") &&
+        !u.includes("/cube") &&
+        !u.includes("/api/denoise/capabilities")
+      )
   }
 
   it("100% 档导出复用已加载源，不产生新的图片 fetch", async () => {
@@ -1542,7 +1565,7 @@ describe("FilterPreviewView", () => {
       await flushPromises()
       const r = instances()[0]
       const panel = await openAdjustPanel(w)
-      // R2：图库模式硬编码 chroma
+      // 未定制 capabilities 的旧图片 mock 无 json()，纯函数按拉取失败回退 chroma
       expect(panel.props("availableStrategies")).toEqual(["chroma"])
       r.setImage.mockClear()
       fetchFn.mockClear()
@@ -1641,6 +1664,85 @@ describe("FilterPreviewView", () => {
       vi.unstubAllGlobals()
     })
 
+    it("挂载时按 capabilities 显示 nafnet 策略项", async () => {
+      const imageUrls: string[] = []
+      recordingImage(imageUrls)
+      stubUrl()
+      vi.stubGlobal("fetch", capsAwareFetch(DENOISE_CAPS))
+      try {
+        const w = mount(FilterPreviewView)
+        await flushPromises()
+        const panel = await openAdjustPanel(w)
+        expect(panel.props("availableStrategies")).toEqual(["chroma", "nafnet"])
+        const options = panel.findAll("option").map((o) => o.attributes("value"))
+        expect(options).toContain("nafnet")
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    })
+
+    it("激活态切换 strategy 触发图源 reload（一期 fast-follow ⑤ 回归）", async () => {
+      const imageUrls: string[] = []
+      recordingImage(imageUrls)
+      stubUrl()
+      const fetchFn = capsAwareFetch(DENOISE_CAPS)
+      vi.stubGlobal("fetch", fetchFn)
+      try {
+        const w = mount(FilterPreviewView)
+        await flushPromises()
+        const panel = await openAdjustPanel(w)
+        panel.vm.$emit("update:denoise", { ...DENOISE_ON })
+        await flushPromises()
+        panel.vm.$emit("update:denoise", { enabled: true, strategy: "nafnet", strength: 0.5 })
+        await flushPromises()
+        const urls = imageFetchUrls(fetchFn)
+        expect(urls.some((u) => u.includes("strategy=nafnet"))).toBe(true)
+      } finally {
+        vi.unstubAllGlobals()
+      }
+    })
+
+    it("nafnet 409 自动切回 chroma 且保持降噪开启", async () => {
+      const imageUrls: string[] = []
+      recordingImage(imageUrls)
+      stubUrl()
+      const baseFetch = capsAwareFetch(DENOISE_CAPS)
+      const fetchFn = vi.fn(async (url: string) => {
+        const value = String(url)
+        if (value.includes("/denoise") && value.includes("strategy=nafnet")) {
+          return {
+            ok: false,
+            status: 409,
+            headers: { get: () => null },
+            json: async () => ({ error: { code: "strategy_unavailable", message: "x" } }),
+          }
+        }
+        return baseFetch(url)
+      })
+      vi.stubGlobal("fetch", fetchFn)
+      const alertSpy = vi.spyOn(window, "alert").mockImplementation(() => {})
+      try {
+        const w = mount(FilterPreviewView)
+        await flushPromises()
+        const panel = await openAdjustPanel(w)
+        panel.vm.$emit("update:denoise", { ...DENOISE_ON })
+        await flushPromises()
+        panel.vm.$emit("update:denoise", { enabled: true, strategy: "nafnet", strength: 0.5 })
+        await flushPromises()
+
+        expect(alertSpy).toHaveBeenCalledTimes(1)
+        expect(alertSpy).toHaveBeenCalledWith("深度降噪当前不可用，已切换为色度分离降噪")
+        expect(panel.props("denoise").strategy).toBe("chroma")
+        expect(panel.props("denoise").enabled).toBe(true)
+        const urls = imageFetchUrls(fetchFn)
+        expect(urls.at(-1)).toContain("strategy=chroma")
+        expect(urls.filter((u) => u.includes("strategy=nafnet"))).toHaveLength(1)
+      } finally {
+        alertSpy.mockRestore()
+        vi.unstubAllGlobals()
+      }
+    })
+
     it("降噪请求 !ok：alert 中文提示、自动关闭降噪并还原非降噪图源", async () => {
       const imageUrls: string[] = []
       recordingImage(imageUrls)
@@ -1723,6 +1825,9 @@ describe("FilterPreviewView", () => {
       stubUrl()
       let denoiseCount = 0
       const fetchFn = customImageFetch((url) => {
+        if (url === "/api/denoise/capabilities") {
+          return { ok: true, json: async () => DENOISE_CAPS }
+        }
         if (String(url).includes("/denoise")) denoiseCount += 1
         // 首次缓存未命中带头；之后命中无头
         return okImageResponse(denoiseCount <= 1 ? "0.004" : null)
