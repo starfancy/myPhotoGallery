@@ -69,11 +69,16 @@ class ThumbnailGenerator:
             return out
 
     def denoise_cache_path(
-        self, sha1: str, strategy: str, size_tag: str, strength_tag: str,
+        self,
+        sha1: str,
+        strategy: str,
+        backend_tag: str,
+        size_tag: str,
+        strength_tag: str,
     ) -> Path:
         return (
             self._cache / sha1[:2] / sha1 / "denoise"
-            / f"{strategy}-{size_tag}-{strength_tag}.jpg"
+            / f"{strategy}-{backend_tag}-{size_tag}-{strength_tag}.jpg"
         )
 
     async def ensure_denoise(
@@ -84,34 +89,50 @@ class ThumbnailGenerator:
         req: DenoiseRequest,
         denoiser: Denoiser,
         quality: int,
-    ) -> tuple[Path, DenoiseResult | None]:
+    ) -> tuple[Path, DenoiseResult | None, str]:
         """降噪变体 JPEG 缓存，结果永久缓存。
 
-        返回 (缓存路径, 引擎结果)：新渲染带回 DenoiseResult（供响应头取
-        rel_noise/applied）；缓存命中无引擎结果，第二位按契约为 None。
+        返回 (缓存路径, 引擎结果, 实际 backend_tag)：新渲染带回 DenoiseResult
+        （供响应头取 rel_noise/applied）；缓存命中无引擎结果，第二位按契约为
+        None。末位始终是结果文件的真实执行器标签——计划 opencl 但引擎整图
+        回退 cpu 时，文件落 cpu 键并返回 "cpu"。
         """
         from myphoto.services.denoiser import quantize_strength, strength_tag
         # 强度先量化到 5 档，路径与锁键共用此值：同档不同原始强度（如 0.49/0.51
         # 都落到 0.5）必须同文件同锁，否则并发首请求会各自渲染、重复写同一 JPEG
         strength_q = quantize_strength(req.strength)
         size_tag = "1600" if req.size == 1600 else "full"
-        out = self.denoise_cache_path(
-            sha1, req.strategy, size_tag, strength_tag(strength_q),
+        strategy = req.strategy
+        planned_tag = denoiser.backend_tag_for(strategy)
+
+        planned = self.denoise_cache_path(
+            sha1, strategy, planned_tag, size_tag, strength_tag(strength_q),
         )
-        if out.exists():
-            return out, None
-        # 锁键含 sha1/strategy/size_tag/strength 四要素：同参数合并、异参数互不阻塞
-        key = f"{sha1}:{req.strategy}:{size_tag}:{strength_q}"
+        if planned.exists():
+            return planned, None, planned_tag
+        # 锁键含 sha1/strategy/planned_tag/size_tag/strength：同参数合并、异参数互不阻塞
+        key = f"{sha1}:{strategy}:{planned_tag}:{size_tag}:{strength_q}"
         lock = self._denoise_locks.setdefault(key, asyncio.Lock())
         async with lock:
             # 等锁期间可能已被另一个请求渲染完：双检避免重复渲染
-            if out.exists():
-                return out, None
-            # CPU-bound: offload to thread
+            if planned.exists():
+                return planned, None, planned_tag
+            # CPU-bound: offload to thread；_render_denoise 先把图存到 planned 路径
             result = await asyncio.to_thread(
-                _render_denoise, source_path, is_raw, req, denoiser, out, quality,
+                _render_denoise, source_path, is_raw, req, denoiser, planned, quality,
             )
-            return out, result
+            actual_tag = result.backend
+            if actual_tag == planned_tag:
+                return planned, result, actual_tag
+            # 回退路径：实际后端与计划不同，按真实标签落盘（双检避免重复写）
+            actual = self.denoise_cache_path(
+                sha1, strategy, actual_tag, size_tag, strength_tag(strength_q),
+            )
+            if not actual.exists():
+                actual.parent.mkdir(parents=True, exist_ok=True)
+                result.image.save(actual, "JPEG", quality=quality, optimize=True)
+            planned.unlink(missing_ok=True)   # _render_denoise 先写到了 planned 路径
+            return actual, result, actual_tag
 
 
 def _render_thumb(source: str, size: int, out: Path, is_raw: bool) -> None:

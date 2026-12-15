@@ -198,46 +198,72 @@ from myphoto.services.denoiser import DenoiseRequest, DenoiseResult
 
 
 class _FakeDenoiser:
-    def __init__(self):
+    def __init__(self, backend="cpu"):
         self.calls = 0
+        self._backend = backend
 
     def backend_tag_for(self, strategy):
-        return "cpu"
+        return self._backend
 
     def denoise(self, source, is_raw, req):
         self.calls += 1
         img = PILImage.new("RGB", (320, 240), (10, 20, 30))
-        return DenoiseResult(
-            image=img, applied=(req.strength > 0), strategy=req.strategy,
-            strength_q=req.strength, rel_noise=0.0, backend="cpu",
-        )
+        return DenoiseResult(img, True, req.strategy, req.strength, 0.12, backend=self._backend)
 
 
 async def test_denoise_cache_path_layout(tmp_path):
     gen = ThumbnailGenerator(tmp_path / "cache")
-    p = gen.denoise_cache_path("abcdef1234", "chroma", "1600", "s050")
-    assert p.parts[-4:] == ("ab", "abcdef1234", "denoise", "chroma-1600-s050.jpg")
+    p = gen.denoise_cache_path("abcdef1234", "chroma", "opencl", "1600", "s050")
+    assert p.parts[-4:] == ("ab", "abcdef1234", "denoise", "chroma-opencl-1600-s050.jpg")
 
 
 async def test_ensure_denoise_creates_and_caches(tmp_path):
     gen = ThumbnailGenerator(tmp_path / "cache")
     d = _FakeDenoiser()
     req = DenoiseRequest("chroma", 0.5, 1600)
-    p1, r1 = await gen.ensure_denoise("sha1", str(tmp_path / "a.jpg"), False, req, d, 85)
-    p2, r2 = await gen.ensure_denoise("sha1", str(tmp_path / "a.jpg"), False, req, d, 85)
-    assert p1 == p2 and p1.exists()
-    assert d.calls == 1                          # 第二次命中缓存
-    # 首渲染带回引擎结果；缓存命中按契约返回 None（None 不是错误）
-    assert isinstance(r1, DenoiseResult) and r1.applied is True
-    assert r2 is None
+    p1, r1, tag1 = await gen.ensure_denoise("sha1", str(tmp_path / "a.jpg"), False, req, d, 85)
+    p2, r2, tag2 = await gen.ensure_denoise("sha1", str(tmp_path / "a.jpg"), False, req, d, 85)
+    assert p1 == p2 and p1.exists() and d.calls == 1
+    assert r1 is not None and r2 is None and tag1 == tag2 == "cpu"
+    assert p1.name == "chroma-cpu-1600-s050.jpg"
+
+
+async def test_ensure_denoise_distinct_backends_distinct_files(tmp_path):
+    gen = ThumbnailGenerator(tmp_path / "cache")
+    d_cpu = _FakeDenoiser("cpu")
+    d_ocl = _FakeDenoiser("opencl")
+    req = DenoiseRequest("chroma", 0.5, 1600)
+    p_cpu, _, t_cpu = await gen.ensure_denoise("sha1", "a.jpg", False, req, d_cpu, 85)
+    p_ocl, _, t_ocl = await gen.ensure_denoise("sha1", "a.jpg", False, req, d_ocl, 85)
+    assert p_cpu != p_ocl and t_cpu == "cpu" and t_ocl == "opencl"
+
+
+async def test_ensure_denoise_fallback_writes_cpu_tagged_file(tmp_path):
+    # 计划 opencl，引擎实际回退 cpu：结果必须落 cpu 键，标签与内容一致
+    gen = ThumbnailGenerator(tmp_path / "cache")
+
+    class _FallbackDenoiser(_FakeDenoiser):
+        def backend_tag_for(self, strategy):
+            return "opencl"
+
+        def denoise(self, source, is_raw, req):
+            r = super().denoise(source, is_raw, req)
+            return DenoiseResult(
+                r.image, r.applied, r.strategy, r.strength_q, r.rel_noise, backend="cpu",
+            )
+
+    d = _FallbackDenoiser()
+    p, result, tag = await gen.ensure_denoise(
+        "sha1", "a.jpg", False, DenoiseRequest("chroma", 0.5, 1600), d, 85)
+    assert tag == "cpu" and p.name == "chroma-cpu-1600-s050.jpg" and result.backend == "cpu"
 
 
 async def test_ensure_denoise_distinct_params_distinct_files(tmp_path):
     gen = ThumbnailGenerator(tmp_path / "cache")
     d = _FakeDenoiser()
-    p_a, _ = await gen.ensure_denoise(
+    p_a, _, _ = await gen.ensure_denoise(
         "sha1", "a.jpg", False, DenoiseRequest("chroma", 0.5, 1600), d, 85)
-    p_b, _ = await gen.ensure_denoise(
+    p_b, _, _ = await gen.ensure_denoise(
         "sha1", "a.jpg", False, DenoiseRequest("chroma", 1.0, 1600), d, 85)
     assert p_a != p_b and d.calls == 2
 
@@ -269,5 +295,5 @@ async def test_ensure_denoise_same_quantized_bucket_shares_lock_and_file(tmp_pat
     )
     paths = [r[0] for r in results]
     assert paths[0] == paths[1]
-    assert paths[0].name == "chroma-1600-s050.jpg"
+    assert paths[0].name == "chroma-cpu-1600-s050.jpg"
     assert d.calls == 1
