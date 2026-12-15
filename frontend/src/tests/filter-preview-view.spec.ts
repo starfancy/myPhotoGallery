@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { flushPromises, mount } from "@vue/test-utils"
+import { toRaw } from "vue"
 
 // 可变路由 mock：factory 提升时闭包引用 vi.hoisted 变量绕过 TDZ，
 // RAW 用例可在运行期写入 mockRoute.query.raw，afterEach 复位
@@ -2237,6 +2238,131 @@ describe("FilterPreviewView", () => {
       },
     )
 
+    it("导出期间 chroma 重试再失败：静默留待导出后补刷，不弹通用 alert、不关闭降噪", async () => {
+      const imageUrls: string[] = []
+      recordingImage(imageUrls)
+      stubUrl()
+      stubBlobArrayBuffer()
+      const baseFetch = capsAwareFetch(DENOISE_CAPS)
+      let failNafnetReload = false
+      let blockChromaRetry = false
+      let retryStarted = false
+      let releaseChromaRetry!: (response: unknown) => void
+      let retryReleased = false
+      const pendingChromaRetry = new Promise<unknown>((resolve) => {
+        releaseChromaRetry = resolve
+      })
+      const fetchFn = vi.fn(async (url: string) => {
+        const value = String(url)
+        if (
+          failNafnetReload &&
+          value.includes("strategy=nafnet") &&
+          value.includes("size=1600")
+        ) {
+          failNafnetReload = false
+          return {
+            ok: false,
+            status: 409,
+            headers: { get: () => null },
+            json: async () => ({ error: { code: "strategy_unavailable", message: "x" } }),
+          }
+        }
+        if (
+          blockChromaRetry &&
+          value.includes("strategy=chroma") &&
+          value.includes("size=1600")
+        ) {
+          blockChromaRetry = false
+          retryStarted = true
+          return pendingChromaRetry
+        }
+        return baseFetch(url)
+      })
+      vi.stubGlobal("fetch", fetchFn)
+      const alertSpy = vi.spyOn(window, "alert").mockImplementation(() => {})
+      const resolveExport: Array<(blob: Blob) => void> = []
+      let exportResolved = false
+      let w: ReturnType<typeof mount> | undefined
+      try {
+        w = mount(FilterPreviewView)
+        await flushPromises()
+        const r = instances()[0]
+        const panel = await openAdjustPanel(w)
+        panel.vm.$emit("update:denoise", { ...DENOISE_ON })
+        await flushPromises()
+        panel.vm.$emit("update:denoise", {
+          enabled: true,
+          strategy: "nafnet",
+          strength: 0.5,
+        })
+        await flushPromises()
+
+        failNafnetReload = true
+        blockChromaRetry = true
+        panel.vm.$emit("denoise-strength-commit")
+        await flushPromises()
+        await flushPromises()
+        expect(retryStarted).toBe(true)
+        expect(panel.props("denoise").strategy).toBe("chroma")
+        expect(alertSpy).toHaveBeenCalledTimes(1)
+        alertSpy.mockClear()
+
+        r.exportJpeg.mockImplementationOnce(
+          () => new Promise<Blob>((resolve) => {
+            resolveExport.push((blob: Blob) => {
+              exportResolved = true
+              resolve(blob)
+            })
+          }),
+        )
+        const dl = w.findAll("button").find((b) => b.text().includes("原尺寸"))!
+        await dl.trigger("click")
+        await flushPromises()
+        await flushPromises()
+        await flushPromises()
+        expect(r.exportJpeg).toHaveBeenCalledTimes(1)
+        const urlsBeforeRetryFailure = imageFetchUrls(fetchFn)
+
+        releaseChromaRetry({
+          ok: false,
+          status: 500,
+          headers: { get: () => null },
+          arrayBuffer: async () => new ArrayBuffer(0),
+        })
+        retryReleased = true
+        await flushPromises()
+        await flushPromises()
+        await flushPromises()
+
+        expect(alertSpy).not.toHaveBeenCalled()
+        expect(panel.props("denoise").enabled).toBe(true)
+        expect(panel.props("denoise").strategy).toBe("chroma")
+
+        resolveExport[0](new Blob(["x"], { type: "image/jpeg" }))
+        await flushPromises()
+        await flushPromises()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        await flushPromises()
+        await flushPromises()
+
+        expect(alertSpy).not.toHaveBeenCalled()
+        expect(panel.props("denoise").enabled).toBe(true)
+        const postExport = imageFetchUrls(fetchFn).slice(urlsBeforeRetryFailure.length)
+        expect(postExport).toHaveLength(1)
+        expect(postExport[0]).toContain("strategy=chroma")
+        expect(postExport[0]).toContain("size=1600")
+      } finally {
+        if (!retryReleased) releaseChromaRetry(okImageResponse(null))
+        if (resolveExport.length > 0 && !exportResolved) {
+          resolveExport[0](new Blob(["x"], { type: "image/jpeg" }))
+        }
+        w?.unmount()
+        await flushPromises()
+        alertSpy.mockRestore()
+        vi.unstubAllGlobals()
+      }
+    })
+
     it("R4 100% 档按住看原图：临时换 fullSizeImageUrl 非降噪源，松开恢复 denoise full", async () => {
       const imageUrls: string[] = []
       recordingImage(imageUrls)
@@ -2315,6 +2441,255 @@ describe("FilterPreviewView", () => {
       // 纹理零新增请求，仅 EXIF 回注拉一次原始字节
       expect(imageFetchUrls(fetchFn)).toEqual(["/api/image/1"])
       vi.unstubAllGlobals()
+    })
+
+    it.each(["success", "nafnet-409"] as const)(
+      "100% hold 原图期间开始导出（%s）：编码前校正 full 纹理，晚到响应不覆盖且按结果决定补刷",
+      async (outcome) => {
+      const imageUrls: string[] = []
+      recordingImage(imageUrls)
+      stubUrl()
+      stubBlobArrayBuffer()
+      const baseFetch = capsAwareFetch(DENOISE_CAPS)
+      let blockNextRestore = false
+      let restoreStarted = false
+      let releaseRestore!: (response: unknown) => void
+      const pendingRestore = new Promise<unknown>((resolve) => {
+        releaseRestore = resolve
+      })
+      const fetchFn = vi.fn(async (url: string) => {
+        const value = String(url)
+        if (
+          blockNextRestore &&
+          value.includes("/denoise") &&
+          value.includes("strategy=nafnet") &&
+          value.includes("size=full")
+        ) {
+          blockNextRestore = false
+          restoreStarted = true
+          return pendingRestore
+        }
+        return baseFetch(url)
+      })
+      vi.stubGlobal("fetch", fetchFn)
+      const alertSpy = vi.spyOn(window, "alert").mockImplementation(() => {})
+      const resolveExport: Array<(blob: Blob) => void> = []
+      let exportResolved = false
+      let w: ReturnType<typeof mount> | undefined
+      try {
+        w = mount(FilterPreviewView)
+        await flushPromises()
+        const r = instances()[0]
+        const panel = await openAdjustPanel(w)
+        panel.vm.$emit("update:denoise", { ...DENOISE_ON })
+        await flushPromises()
+        panel.vm.$emit("update:denoise", {
+          enabled: true,
+          strategy: "nafnet",
+          strength: 0.5,
+        })
+        await flushPromises()
+        await w.get('[data-test="preview-tier"]').trigger("click")
+        await flushPromises()
+        const cachedDenoiseFullImg = r.setImage.mock.calls.at(-1)![0]
+
+        const holdBtn = w.findAll("button").find((b) => b.text().includes("按住看原图"))!
+        await holdBtn.trigger("pointerdown")
+        await flushPromises()
+        const originalTextureCallIndex = r.setImage.mock.calls.length - 1
+        expect(r.setImage.mock.calls[originalTextureCallIndex][0]).not.toBe(cachedDenoiseFullImg)
+
+        blockNextRestore = true
+        await holdBtn.trigger("pointerup")
+        await flushPromises()
+        expect(restoreStarted).toBe(true)
+
+        r.exportJpeg.mockImplementationOnce(
+          () => new Promise<Blob>((resolve) => {
+            resolveExport.push((blob: Blob) => {
+              exportResolved = true
+              resolve(blob)
+            })
+          }),
+        )
+        const dl = w.findAll("button").find((b) => b.text().includes("原尺寸"))!
+        await dl.trigger("click")
+        await flushPromises()
+        await flushPromises()
+        await flushPromises()
+        expect(r.exportJpeg).toHaveBeenCalledTimes(1)
+
+        // 即使 hold 已把临时原图换入，缓存导出分支也必须在编码前重新 setImage(降噪 full)。
+        const exportTextureIndex = r.setImage.mock.calls.findIndex(
+          (call: unknown[], index: number) =>
+            index > originalTextureCallIndex && toRaw(call[0]) === cachedDenoiseFullImg,
+        )
+        expect(exportTextureIndex).toBeGreaterThan(originalTextureCallIndex)
+        expect(r.setImage.mock.invocationCallOrder[exportTextureIndex]).toBeLessThan(
+          r.exportJpeg.mock.invocationCallOrder[0],
+        )
+        const setImageBeforeLateRestore = r.setImage.mock.calls.length
+        const denoiseFetchesBeforeLateRestore = imageFetchUrls(fetchFn)
+          .filter((u) => u.includes("/denoise"))
+
+        releaseRestore(outcome === "nafnet-409"
+          ? {
+              ok: false,
+              status: 409,
+              headers: { get: () => null },
+              json: async () => ({ error: { code: "strategy_unavailable", message: "x" } }),
+            }
+          : okImageResponse(null))
+        await flushPromises()
+        await flushPromises()
+        expect(r.setImage).toHaveBeenCalledTimes(setImageBeforeLateRestore)
+        expect(alertSpy).not.toHaveBeenCalled()
+        expect(panel.props("denoise").strategy).toBe("nafnet")
+
+        resolveExport[0](new Blob(["x"], { type: "image/jpeg" }))
+        await flushPromises()
+        await flushPromises()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        await flushPromises()
+        await flushPromises()
+
+        expect(alertSpy).not.toHaveBeenCalled()
+        expect(panel.props("denoise").strategy).toBe("nafnet")
+        expect(panel.props("denoise").enabled).toBe(true)
+        const denoiseAfterExport = imageFetchUrls(fetchFn)
+          .filter((u) => u.includes("/denoise"))
+        if (outcome === "success") {
+          // 成功的 hold 响应被导出抑制不需要补刷；full finally 保留刚用于导出的纹理。
+          expect(r.setImage).toHaveBeenCalledTimes(setImageBeforeLateRestore)
+          expect(toRaw(r.setImage.mock.calls.at(-1)![0])).toBe(cachedDenoiseFullImg)
+          expect(denoiseAfterExport).toEqual(denoiseFetchesBeforeLateRestore)
+        } else {
+          // 409 记一次 pending；导出 finally 后按最新 nafnet 状态补 fit/full，而不是中途降级。
+          const postExport = denoiseAfterExport.slice(denoiseFetchesBeforeLateRestore.length)
+          expect(postExport.filter((u) => u.includes("size=1600"))).toHaveLength(1)
+          expect(postExport.every((u) => u.includes("strategy=nafnet"))).toBe(true)
+        }
+      } finally {
+        if (resolveExport.length > 0 && !exportResolved) {
+          resolveExport[0](new Blob(["x"], { type: "image/jpeg" }))
+        }
+        releaseRestore(okImageResponse(null))
+        w?.unmount()
+        await flushPromises()
+        alertSpy.mockRestore()
+        vi.unstubAllGlobals()
+      }
+    },
+    )
+
+    it("full 缓存代次过期：导出不复用旧策略 bytes，改拉当前 chroma full 并先换源图", async () => {
+      const imageUrls: string[] = []
+      recordingImage(imageUrls)
+      stubUrl()
+      stubBlobArrayBuffer()
+      const baseFetch = capsAwareFetch(DENOISE_CAPS)
+      let blockNextChromaFull = false
+      let reloadFullStarted = false
+      let releaseReloadFull!: (response: unknown) => void
+      let reloadReleased = false
+      const pendingReloadFull = new Promise<unknown>((resolve) => {
+        releaseReloadFull = resolve
+      })
+      const fetchFn = vi.fn(async (url: string) => {
+        const value = String(url)
+        if (
+          blockNextChromaFull &&
+          value.includes("/denoise") &&
+          value.includes("strategy=chroma") &&
+          value.includes("size=full")
+        ) {
+          blockNextChromaFull = false
+          reloadFullStarted = true
+          return pendingReloadFull
+        }
+        return baseFetch(url)
+      })
+      vi.stubGlobal("fetch", fetchFn)
+      const alertSpy = vi.spyOn(window, "alert").mockImplementation(() => {})
+      const resolveExport: Array<(blob: Blob) => void> = []
+      let exportResolved = false
+      let w: ReturnType<typeof mount> | undefined
+      try {
+        w = mount(FilterPreviewView)
+        await flushPromises()
+        const r = instances()[0]
+        const panel = await openAdjustPanel(w)
+        panel.vm.$emit("update:denoise", { ...DENOISE_ON })
+        await flushPromises()
+        panel.vm.$emit("update:denoise", {
+          enabled: true,
+          strategy: "nafnet",
+          strength: 0.5,
+        })
+        await flushPromises()
+        await w.get('[data-test="preview-tier"]').trigger("click")
+        await flushPromises()
+
+        // 新策略 reload 的 fit 已落地，但 full 仍 pending：旧 nafnet bytes 尚未被替换。
+        blockNextChromaFull = true
+        panel.vm.$emit("update:denoise", {
+          enabled: true,
+          strategy: "chroma",
+          strength: 0.5,
+        })
+        await flushPromises()
+        await flushPromises()
+        expect(reloadFullStarted).toBe(true)
+        const chromaFullBeforeExport = imageFetchUrls(fetchFn)
+          .filter((u) => u.includes("strategy=chroma") && u.includes("size=full")).length
+        expect(chromaFullBeforeExport).toBe(1)
+
+        r.exportJpeg.mockImplementationOnce(
+          () => new Promise<Blob>((resolve) => {
+            resolveExport.push((blob: Blob) => {
+              exportResolved = true
+              resolve(blob)
+            })
+          }),
+        )
+        const dl = w.findAll("button").find((b) => b.text().includes("原尺寸"))!
+        await dl.trigger("click")
+        await flushPromises()
+        await flushPromises()
+        await flushPromises()
+        expect(r.exportJpeg).toHaveBeenCalledTimes(1)
+
+        const chromaFullAtExport = imageFetchUrls(fetchFn)
+          .filter((u) => u.includes("strategy=chroma") && u.includes("size=full"))
+        // 第 1 个是仍 pending 的 reload，第 2 个只能来自导出的新鲜 full 抓取。
+        expect(chromaFullAtExport).toHaveLength(2)
+        const exportTextureOrder = r.setImage.mock.invocationCallOrder.at(-1)!
+        expect(exportTextureOrder).toBeLessThan(r.exportJpeg.mock.invocationCallOrder[0])
+        const setImageBeforeStaleFullRelease = r.setImage.mock.calls.length
+
+        releaseReloadFull(okImageResponse(null))
+        reloadReleased = true
+        await flushPromises()
+        await flushPromises()
+        expect(r.setImage).toHaveBeenCalledTimes(setImageBeforeStaleFullRelease)
+
+        resolveExport[0](new Blob(["x"], { type: "image/jpeg" }))
+        await flushPromises()
+        await flushPromises()
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        await flushPromises()
+        expect(alertSpy).not.toHaveBeenCalled()
+        expect(panel.props("denoise").strategy).toBe("chroma")
+      } finally {
+        if (!reloadReleased) releaseReloadFull(okImageResponse(null))
+        if (resolveExport.length > 0 && !exportResolved) {
+          resolveExport[0](new Blob(["x"], { type: "image/jpeg" }))
+        }
+        w?.unmount()
+        await flushPromises()
+        alertSpy.mockRestore()
+        vi.unstubAllGlobals()
+      }
     })
 
     it("全部复位联动关闭降噪并重载非降噪源", async () => {

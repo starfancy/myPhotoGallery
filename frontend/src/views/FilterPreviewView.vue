@@ -561,6 +561,8 @@ const previewTier = ref<"fit" | "full">("fit")
 const tierLoading = ref(false)
 const fullSizeImg = ref<HTMLImageElement | null>(null)
 const fullSizeBytes = ref<ArrayBuffer | null>(null)
+/** fullSizeImg/Bytes 对应的图源代次；策略 reload 使旧缓存不可直接用于导出 */
+let fullSizeSourceToken = -1
 // 降噪执行状态角标：三类等待（适屏换源/100% 档/导出准备）共用一个 composable，
 // 仅 isDenoiseActive 时挂载；代次 token 保证旧请求的 finally 不清新角标
 const {
@@ -631,6 +633,7 @@ async function switchToFull(): Promise<void> {
     }
     fullSizeImg.value = img
     fullSizeBytes.value = bytes
+    fullSizeSourceToken = loadToken
     renderer.setImage(img)
     renderer.render(currentMix)
     previewTier.value = "full"
@@ -655,6 +658,7 @@ async function switchToFit(): Promise<void> {
   // 释放全尺寸解码图（24MP RGBA ≈ 96MB+）与保留字节
   fullSizeImg.value = null
   fullSizeBytes.value = null
+  fullSizeSourceToken = -1
   if (lastImg) {
     renderer.setImage(lastImg)
     renderer.render(currentMix)
@@ -786,6 +790,7 @@ async function applySources(token: number): Promise<void> {
     }
     fullSizeImg.value = img
     fullSizeBytes.value = bytes
+    fullSizeSourceToken = token
     renderer.setImage(img)
     renderer.render(currentMix)
     fitCanvas()
@@ -830,6 +835,10 @@ async function reloadSourceImage(): Promise<void> {
         return
       } catch (retryErr) {
         if (cancelled || token !== sourceLoadToken) return
+        if (downloadingOriginal.value) {
+          sourceRefreshPending = true
+          return
+        }
         // chroma 重试也失败：把本次重试错误交给下方通用降级，原 409 不重复处理
         failure = retryErr
       }
@@ -1156,6 +1165,11 @@ async function holdRestoreDenoise(): Promise<void> {
     fitCanvas()
   } catch (err) {
     if (cancelled || requestToken !== sourceLoadToken) return
+    if (downloadingOriginal.value) {
+      // 成功响应被导出抑制时无需补刷；409 则留待导出后的 reload 按最新状态处理
+      if (isNafnetUnavailableError(err)) sourceRefreshPending = true
+      return
+    }
     if (isNafnetUnavailableError(err)) {
       // 用户已关闭降噪/切走策略：旧 hold 请求的 409 不再改状态，也不另发恢复请求。
       if (isDenoiseActive(denoise.value) && denoise.value.strategy === "nafnet") {
@@ -1235,9 +1249,16 @@ async function onDownloadOriginal() {
     // 关闭时 editorSourceUrl 与 fullSizeImageUrl 逐字相等，链路保持原样
     const denoiseOn = isDenoiseActive(denoise.value)
     let sourceBytes: ArrayBuffer
-    // 已在 100% 档：直接复用档位加载时保留的字节与解码图，零重复请求
-    if (previewTier.value === "full" && fullSizeImg.value && fullSizeBytes.value) {
+    let cachedFullImage: HTMLImageElement | null = null
+    // 已在 100% 档且缓存仍属于当前图源代次：复用字节；旧策略/旧代次必须走新鲜抓取
+    if (
+      previewTier.value === "full" &&
+      fullSizeSourceToken === sourceLoadToken &&
+      fullSizeImg.value &&
+      fullSizeBytes.value
+    ) {
       sourceBytes = fullSizeBytes.value
+      cachedFullImage = fullSizeImg.value
     } else {
       // 降噪开=denoise full 端点；关=RAW /render 或 /api/image/{id} 原字节
       const res = await fetch(
@@ -1270,6 +1291,8 @@ async function onDownloadOriginal() {
       exifBytes = await exifRes.arrayBuffer()
       if (cancelled) return
     }
+    // 缓存分支在 EXIF await 前可能仍显示 hold 的临时原图：编码前必须换回所选 bytes 对应的图
+    if (cachedFullImage) renderer.setImage(cachedFullImage)
     // 导出帧：完整几何（含 crop）应用到全尺寸源，backing 钉到裁剪后像素
     renderer.setExportGeometry(geometry.value)
     renderer.render(currentMix)
