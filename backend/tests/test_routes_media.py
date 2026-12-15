@@ -476,7 +476,9 @@ def test_denoise_returns_jpeg_with_param_etag_and_headers(env, monkeypatch):
     assert r.status_code == 200
     assert r.headers["content-type"] == "image/jpeg"
     assert "immutable" in r.headers["cache-control"]
-    assert r.headers["etag"] == f'"{sha1}-chroma-1600-s050"'
+    # ETag 四段：sha1-strategy-backend-size-strength；测试环境 fake 恒返回 cpu
+    assert r.headers["etag"] == f'"{sha1}-chroma-cpu-1600-s050"'
+    assert r.headers["x-denoise-backend"] == "cpu"
     assert r.headers["x-denoise-applied"] == "1"
     # 全新 tmp_path 首请求必为缓存未命中：X-Rel-Noise 必须存在
     assert float(r.headers["x-rel-noise"]) == pytest.approx(0.12)
@@ -489,15 +491,20 @@ def test_denoise_second_request_hits_cache(env, monkeypatch):
     q = {"strategy": "chroma", "strength": 0.5, "size": 1600}
     r1 = c.get(url, params=q)
     assert r1.status_code == 200
+    assert r1.headers["x-denoise-backend"] == "cpu"
     r2 = c.get(url, params=q)
     assert r2.status_code == 200
     # 缓存命中无引擎结果：X-Rel-Noise 必须省略，applied 由量化强度推导
     assert "x-rel-noise" not in r2.headers
     assert r2.headers["x-denoise-applied"] == "1"
+    # 缓存命中同样带实际后端头与四段 ETag
+    assert r2.headers["x-denoise-backend"] == "cpu"
+    assert r2.headers["etag"] == r1.headers["etag"]
     # 不同 strength → 不同 ETag（不同缓存文件）
     r3 = c.get(url, params={**q, "strength": 1.0})
     assert r3.status_code == 200
     assert r3.headers["etag"].endswith('s100"')
+    assert r3.headers["x-denoise-backend"] == "cpu"
 
 
 def test_denoise_rejects_bad_params_400(env):

@@ -240,7 +240,7 @@ async def denoise_image(
         # ensure_denoise 不转译引擎异常：ImageDecodeError 会原样穿过 to_thread，
         # 与 ThumbnailError 一并在此映射为 500；StrategyUnavailable（如本阶段
         # 被引擎无条件拒绝的 NAFNet，模型占位文件存在时于此变得可达）映射为 409。
-        out, result = await gen.ensure_denoise(
+        out, result, backend_tag = await gen.ensure_denoise(
             img.sha1, str(src), bool(img.is_raw), req, denoiser, quality,
         )
     except StrategyUnavailable as exc:
@@ -263,8 +263,12 @@ async def denoise_image(
 
     headers = {
         "Cache-Control": "public, max-age=31536000, immutable",
-        "ETag": f'"{img.sha1}-{strategy}-{size}-{strength_tag(strength_q)}"',
+        "ETag": (
+            f'"{img.sha1}-{strategy}-{backend_tag}-{size}-'
+            f'{strength_tag(strength_q)}"'
+        ),
         "X-Denoise-Applied": applied,
+        "X-Denoise-Backend": backend_tag,
     }
     if rel_noise is not None:
         headers["X-Rel-Noise"] = rel_noise

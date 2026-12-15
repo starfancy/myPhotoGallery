@@ -140,6 +140,7 @@ def build_app(config_path: Union[str, Path, None] = None) -> FastAPI:
         app.state.denoiser = Denoiser(
             resolve_models_dir(cfg, config_file),
             device=cfg.denoise_nafnet_device,
+            chroma_device=cfg.denoise_chroma_device,
         )
         app.state.denoise_enabled = cfg.denoise_enabled
         app.state.analytics = AnalyticsCache()

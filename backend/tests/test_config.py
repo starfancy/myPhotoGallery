@@ -295,3 +295,17 @@ def test_denoise_config_bad_values_fall_back(tmp_path):
     assert cfg.denoise_enabled is False                # 非 true 容错为 False
     assert cfg.denoise_relnoise_hint_threshold == pytest.approx(0.01)  # 非法回退默认
     assert cfg.denoise_nafnet_device == "auto"        # 非法枚举回退 auto
+
+
+def test_chroma_device_default_and_parse(tmp_path):
+    cfg = load_or_init(tmp_path / "config.toml")
+    assert cfg.denoise_chroma_device == "auto"
+    p = tmp_path / "config.toml"
+    p.write_text('[app]\njwt_secret="x"\n[denoise]\nchroma_device="cpu"\n', encoding="utf-8")
+    assert load_or_init(p).denoise_chroma_device == "cpu"
+
+
+def test_chroma_device_illegal_falls_back_auto(tmp_path):
+    p = tmp_path / "config.toml"
+    p.write_text('[app]\njwt_secret="x"\n[denoise]\nchroma_device="gpu"\n', encoding="utf-8")
+    assert load_or_init(p).denoise_chroma_device == "auto"

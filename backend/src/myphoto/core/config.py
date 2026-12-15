@@ -60,6 +60,7 @@ class AppConfig:
     denoise_enabled: bool                       # 总开关；默认开启，chroma-split 仅依赖 cv2
     denoise_relnoise_hint_threshold: float      # relNoise 低于该值时前端提示“噪声很低”
     denoise_nafnet_device: str                  # "auto" | "cpu" | "cuda"；非法值回退 auto（NAFNet 预留）
+    denoise_chroma_device: str                  # "auto" | "opencl" | "cpu"；非法值回退 auto
 
 
 _DEFAULT_TEMPLATE = """\
@@ -111,6 +112,7 @@ retention_days = 180
 # enabled = false 时 /denoise 端点返回 409、前端隐藏入口。
 # relnoise_hint_threshold：relNoise 低于该值时前端提示"噪声很低"（不硬阻断）。
 # nafnet_device = "auto"   # 预留：后续 NAFNet 深度平滑的 auto|cpu|cuda
+# chroma_device = "auto"  # auto|opencl|cpu；OpenCL 不可用时自动回退 cpu
 """
 
 
@@ -215,6 +217,10 @@ def load_or_init(path: Union[str, Path]) -> AppConfig:
     if denoise_nafnet_device not in ("auto", "cpu", "cuda"):
         log.warning("[denoise].nafnet_device=%r 非法，回退 auto", denoise_nafnet_device)
         denoise_nafnet_device = "auto"
+    denoise_chroma_device = str(denoise_section.get("chroma_device") or "auto").strip().lower()
+    if denoise_chroma_device not in ("auto", "opencl", "cpu"):
+        log.warning("[denoise].chroma_device=%r 非法，回退 auto", denoise_chroma_device)
+        denoise_chroma_device = "auto"
 
     # ---- data_dir resolution ----
     raw = app_section.get("data_dir")
@@ -251,6 +257,7 @@ def load_or_init(path: Union[str, Path]) -> AppConfig:
         denoise_enabled=denoise_enabled,
         denoise_relnoise_hint_threshold=denoise_relnoise_hint_threshold,
         denoise_nafnet_device=denoise_nafnet_device,
+        denoise_chroma_device=denoise_chroma_device,
     )
 
 
