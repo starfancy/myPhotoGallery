@@ -1,0 +1,83 @@
+"""tiling 纯函数单测：公式锚点来自 2026-12-15 Iris Xe 实测扫点。"""
+import numpy as np
+import pytest
+
+from myphoto.services.denoise.tiling import (
+    OCL_FALLBACK_BUDGET,
+    hann_2d,
+    merge_strips,
+    plan_vertical_strips,
+    scratch_budget_bytes,
+)
+
+GIB = 1024 ** 3
+
+
+def test_scratch_budget_matches_verified_sweep_points():
+    # (W, H, cn, 预期 GiB) 手算值，spec §4.2 表
+    cases = [
+        (1600, 1200, 2, 0.49),
+        (4416, 3312, 2, 3.68),
+        (4800, 3600, 2, 4.34),
+        (5184, 3888, 2, 5.07),
+        (5184, 3888, 1, 2.53),
+    ]
+    for w, h, cn, gib in cases:
+        got = scratch_budget_bytes(w, h, cn) / GIB
+        assert got == pytest.approx(gib, abs=0.01), (w, h, cn, got)
+
+
+def test_scratch_budget_doubles_with_channel_count():
+    assert scratch_budget_bytes(1000, 800, 2) == 2 * scratch_budget_bytes(1000, 800, 1)
+
+
+def test_plan_strips_single_when_budget_covers_full():
+    spans = plan_vertical_strips(1600, 1200, 2, budget_bytes=int(0.49 * GIB) + 1024)
+    assert spans == [(0, 1600)]
+
+
+def test_plan_strips_splits_when_over_budget():
+    # 5184 宽 cn=2 需 5.07GiB；给 3GiB 预算必须切多条，且每条预算内
+    budget = int(3.0 * GIB)
+    spans = plan_vertical_strips(5184, 3888, 2, budget)
+    assert len(spans) >= 2
+    assert spans[0][0] == 0 and spans[-1][1] == 5184
+    for x0, x1 in spans:
+        assert scratch_budget_bytes(x1 - x0, 3888, 2) <= budget
+    # 相邻条有 overlap（第一条的 end > 第二条的 start）
+    for (_, e1), (s2, _) in zip(spans, spans[1:]):
+        assert e1 > s2
+
+
+def test_plan_strips_overlap_is_constant_and_sorted():
+    spans = plan_vertical_strips(5184, 3888, 2, int(2.0 * GIB), overlap=64)
+    for (_, e1), (s2, _) in zip(spans, spans[1:]):
+        assert e1 - s2 == 64
+    assert all(e > s for s, e in spans)
+
+
+def test_hann_window_positive_and_shape():
+    w = hann_2d(40, 60)
+    assert w.shape == (40, 60, 1) and w.dtype == np.float32
+    assert (w > 0).all()
+
+
+def test_merge_strips_reconstructs_canvas_and_covers_full_width():
+    h, canvas_w, overlap = 12, 100, 16
+    rng = np.random.default_rng(0)
+    base = rng.integers(0, 255, (h, canvas_w, 3), dtype=np.uint8)
+    spans = [(0, 58), (42, 100)]  # 58-42=16 overlap
+    strips = [base[:, x0:x1].copy() for x0, x1 in spans]
+    out = merge_strips(strips, spans, canvas_w, overlap)
+    assert out.shape == (h, canvas_w, 3) and out.dtype == np.uint8
+    # 非重叠区必须逐位相等
+    assert np.array_equal(out[:, :42], base[:, :42])
+    assert np.array_equal(out[:, 58:], base[:, 58:])
+    # 重叠区是两条的凸组合，值落在两者之间
+    a, b = base[:, 42:58].astype(np.int16), strips[1][:, :16].astype(np.int16)
+    band = out[:, 42:58].astype(np.int16)
+    assert ((band >= np.minimum(a, b)) & (band <= np.maximum(a, b))).all()
+
+
+def test_fallback_budget_constant_is_1p5_gib():
+    assert OCL_FALLBACK_BUDGET == int(1.5 * GIB)

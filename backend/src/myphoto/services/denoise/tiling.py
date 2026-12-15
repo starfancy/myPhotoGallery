@@ -1,0 +1,106 @@
+"""OpenCL/NAFNet 共用的分块纯函数：scratch 预算、竖条规划、Hann 融合。
+
+不 import cv2（device_alloc_budget 例外且惰性 import），全部可在无 GPU 的 CI 单测。
+预算公式来源：OpenCV 5.0.0 fast_nlmeans_denoising_opencl.hpp，
+UMat buffer(upColSumSize + colSumSize) 按 Size 相加后的保守矩形一次性分配，
+真实 cl_mem = (W + 7·⌈W/32⌉) × (2·441·⌈H/32⌉) × 4·cn。
+"""
+from __future__ import annotations
+
+import numpy as np
+
+SCRATCH_SEARCH_SQ = 21 * 21          # 441
+SCRATCH_TEMPLATE_HALF = 7 // 2       # 3
+SCRATCH_TEMPLATE = 7
+SCRATCH_BLOCK = 32
+OCL_ALLOC_SAFETY = 0.9
+OCL_FALLBACK_BUDGET = int(1.5 * 1024 ** 3)
+OCL_TILE_OVERLAP = 64
+
+
+def scratch_budget_bytes(width: int, height: int, cn: int) -> int:
+    """预测 NLM OpenCL 内核 arg9 临时 buffer 的 cl_mem 字节数。"""
+    nbx = (width + SCRATCH_BLOCK - 1) // SCRATCH_BLOCK
+    nby = (height + SCRATCH_BLOCK - 1) // SCRATCH_BLOCK
+    cols = width + SCRATCH_TEMPLATE * nbx          # W + 7·⌈W/32⌉
+    rows = 2 * SCRATCH_SEARCH_SQ * nby             # 2·441·⌈H/32⌉
+    return cols * rows * 4 * cn
+
+
+def device_alloc_budget() -> int | None:
+    """设备单 buffer 上限 × 安全系数；无 OpenCL 或查询失败返 None（调用方用兜底常量）。"""
+    try:
+        import cv2
+        if not cv2.ocl.haveOpenCL():
+            return None
+        limit = cv2.ocl.Device.getDefault().maxMemAllocSize
+        if not isinstance(limit, int) or limit <= 0:
+            return None
+        return int(limit * OCL_ALLOC_SAFETY)
+    except Exception:
+        return None
+
+
+def plan_vertical_strips(
+    width: int,
+    height: int,
+    cn: int,
+    budget_bytes: int,
+    overlap: int = OCL_TILE_OVERLAP,
+) -> list[tuple[int, int]]:
+    """沿 W 竖切，保持 H 不变；从 n=1 起找最小条数使每条预测分配 ≤ 预算。
+
+    条间固定 overlap（最后一条吸附右边缘），返回半开 (start_x, end_x) 列表。
+    """
+    if scratch_budget_bytes(width, height, cn) <= budget_bytes:
+        return [(0, width)]
+    n = 2
+    while n < width:
+        base = (width + n - 1) // n
+        spans: list[tuple[int, int]] = []
+        x = 0
+        ok = True
+        for i in range(n):
+            x0 = 0 if i == 0 else x
+            x1 = width if i == n - 1 else min(width, x0 + base + overlap)
+            if scratch_budget_bytes(x1 - x0, height, cn) > budget_bytes:
+                ok = False
+                break
+            spans.append((x0, x1))
+            if i < n - 1:
+                x = x1 - overlap
+                if x <= x0:  # overlap 吞掉整条，防死循环
+                    ok = False
+                    break
+        if ok and spans and spans[-1][1] == width:
+            return spans
+        n += 1
+    # 理论不可达（n=width 时每条宽 1），兜底整图交给调用方走异常回退
+    return [(0, width)]
+
+
+def hann_2d(height: int, width: int) -> np.ndarray:
+    wy = np.hanning(height) + 1e-8
+    wx = np.hanning(width) + 1e-8
+    return (wy[:, None] * wx[None, :])[..., None].astype(np.float32)
+
+
+def merge_strips(
+    strips: list[np.ndarray],
+    spans: list[tuple[int, int]],
+    canvas_w: int,
+    overlap: int,
+) -> np.ndarray:
+    """竖条加权融合：非重叠区直接拷贝，重叠区按线性 ramp 权重凸组合（uint8 闭环）。"""
+    h = strips[0].shape[0]
+    canvas = np.zeros((h, canvas_w, 3), dtype=np.float32)
+    wsum = np.zeros((h, canvas_w, 1), dtype=np.float32)
+    for strip, (x0, x1) in zip(strips, spans):
+        w = np.ones((h, x1 - x0, 1), dtype=np.float32)
+        if x0 > 0:  # 左邻重叠区：权重 0→1 ramp
+            ramp = np.linspace(0.0, 1.0, min(overlap, x1 - x0), dtype=np.float32)
+            w[:, : ramp.shape[0], 0] = ramp
+        canvas[:, x0:x1] += strip.astype(np.float32) * w
+        wsum[:, x0:x1] += w
+    merged = canvas / np.maximum(wsum, 1e-8)
+    return np.clip(merged + 0.5, 0, 255).astype(np.uint8)
