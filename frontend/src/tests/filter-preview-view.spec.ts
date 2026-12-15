@@ -1881,6 +1881,74 @@ describe("FilterPreviewView", () => {
       vi.unstubAllGlobals()
     })
 
+    it("按住看原图恢复遇 nafnet 409：自动切 chroma 并重载降噪纹理", async () => {
+      const imageUrls: string[] = []
+      recordingImage(imageUrls)
+      stubUrl()
+      const baseFetch = capsAwareFetch(DENOISE_CAPS)
+      let failNextNafnet = false
+      let nafnet409Count = 0
+      let nafnet409Returned = false
+      let nafnetRequestsAfter409 = 0
+      const fetchFn = vi.fn(async (url: string) => {
+        const value = String(url)
+        const isNafnetDenoise = value.includes("/denoise") && value.includes("strategy=nafnet")
+        if (isNafnetDenoise && nafnet409Returned) nafnetRequestsAfter409 += 1
+        if (isNafnetDenoise && failNextNafnet) {
+          failNextNafnet = false
+          nafnet409Count += 1
+          nafnet409Returned = true
+          return {
+            ok: false,
+            status: 409,
+            headers: { get: () => null },
+            json: async () => ({ error: { code: "strategy_unavailable", message: "x" } }),
+          }
+        }
+        return baseFetch(url)
+      })
+      vi.stubGlobal("fetch", fetchFn)
+      const alertSpy = vi.spyOn(window, "alert").mockImplementation(() => {})
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+      try {
+        const w = mount(FilterPreviewView)
+        await flushPromises()
+        const r = instances()[0]
+        const panel = await openAdjustPanel(w)
+        panel.vm.$emit("update:denoise", { ...DENOISE_ON })
+        await flushPromises()
+        panel.vm.$emit("update:denoise", { enabled: true, strategy: "nafnet", strength: 0.5 })
+        await flushPromises()
+
+        const holdBtn = w.findAll("button").find((b) => b.text().includes("按住看原图"))!
+        await holdBtn.trigger("pointerdown")
+        await flushPromises()
+        expect(imageUrls).toContain("/api/thumb/abc123?size=1600")
+        const setImageAfterHold = r.setImage.mock.calls.length
+
+        // 仅让松开后的首次 nafnet 恢复请求失败；初始切策略请求必须成功到达按住阶段
+        failNextNafnet = true
+        await holdBtn.trigger("pointerup")
+        await flushPromises()
+        await flushPromises()
+
+        expect(nafnet409Count).toBe(1)
+        expect(alertSpy).toHaveBeenCalledTimes(1)
+        expect(alertSpy).toHaveBeenCalledWith("深度降噪当前不可用，已切换为色度分离降噪")
+        expect(panel.props("denoise").strategy).toBe("chroma")
+        expect(panel.props("denoise").enabled).toBe(true)
+        const denoiseUrls = imageFetchUrls(fetchFn).filter((u) => u.includes("/denoise"))
+        expect(denoiseUrls.at(-1)).toContain("strategy=chroma")
+        expect(nafnetRequestsAfter409).toBe(0)
+        // 不仅改状态：chroma 响应解码后确实重新 setImage，恢复按住前的降噪纹理
+        expect(r.setImage.mock.calls.length).toBe(setImageAfterHold + 1)
+      } finally {
+        warnSpy.mockRestore()
+        alertSpy.mockRestore()
+        vi.unstubAllGlobals()
+      }
+    })
+
     it("R4 100% 档按住看原图：临时换 fullSizeImageUrl 非降噪源，松开恢复 denoise full", async () => {
       const imageUrls: string[] = []
       recordingImage(imageUrls)

@@ -696,6 +696,17 @@ class DenoiseFetchError extends Error {
   }
 }
 
+/** 能力竞态只针对失败 URL 中的 nafnet 409；chroma 409 与其他错误不降级。 */
+function isNafnetUnavailableError(err: unknown): err is DenoiseFetchError {
+  return err instanceof DenoiseFetchError && err.status === 409 && err.strategy === "nafnet"
+}
+
+/** 保持开启状态与强度，仅降级策略；调用方负责判定请求代次/当前状态并保证提示次数。 */
+function downgradeNafnetToChroma(): void {
+  window.alert("深度降噪当前不可用，已切换为色度分离降噪")
+  denoise.value = { ...denoise.value, strategy: "chroma" }
+}
+
 /** 按当前 denoise 状态与档位计算图源 URL（降噪关闭时与历史 URL 逐字相等） */
 function sourceUrl(size: "1600" | "full"): string {
   return editorSourceUrl({
@@ -793,15 +804,10 @@ async function reloadSourceImage(): Promise<void> {
     // 卸载或已被更新代次取代：不弹假 alert、不改状态
     if (cancelled || token !== sourceLoadToken) return
     let failure = err
-    if (
-      err instanceof DenoiseFetchError &&
-      err.status === 409 &&
-      err.strategy === "nafnet"
-    ) {
+    if (isNafnetUnavailableError(err)) {
       // 能力竞态（部署变化/模型缺失）：保持开启与强度，仅降级策略并在同一代次重试。
       // 策略取自失败 URL；重试使用 chroma，因此不会再次进入该分支形成循环。
-      window.alert("深度降噪当前不可用，已切换为色度分离降噪")
-      denoise.value = { ...denoise.value, strategy: "chroma" }
+      downgradeNafnetToChroma()
       try {
         await applySources(token)
         return
@@ -1125,7 +1131,18 @@ async function holdRestoreDenoise(): Promise<void> {
     renderer.render(currentMix)
     fitCanvas()
   } catch (err) {
-    if (!cancelled) console.warn("hold restore failed", err)
+    if (cancelled) return
+    if (isNafnetUnavailableError(err)) {
+      // 用户已关闭降噪/切走策略：旧 hold 请求的 409 不再改状态，也不另发恢复请求。
+      if (isDenoiseActive(denoise.value) && denoise.value.strategy === "nafnet") {
+        downgradeNafnetToChroma()
+        // 交给 reload 持有图源 token、挂等待角标并处理 chroma 失败；
+        // 若导出已开始，它只记 sourceRefreshPending，不在此强制换纹理。
+        await reloadSourceImage()
+      }
+      return
+    }
+    console.warn("hold restore failed", err)
   }
 }
 
