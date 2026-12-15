@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
   SLOW_HINT_AFTER_MS,
   statusText,
+  useDenoiseStatus,
   type DenoiseWaitKind,
 } from "../lib/adjustments/denoiseStatus"
 
@@ -41,4 +42,59 @@ describe("statusText 降噪角标文案", () => {
       expect(text).toContain(slow)
     },
   )
+})
+
+describe("useDenoiseStatus", () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it("begin 后 active=true、kind 落地、计时从 0 开始", () => {
+    const { status, begin } = useDenoiseStatus()
+    begin("fit-reload")
+    expect(status.value).toEqual({ active: true, kind: "fit-reload", elapsedMs: 0 })
+  })
+
+  it("1s 节拍更新 elapsedMs；end(token) 后清零且 interval 停止", () => {
+    const { status, begin, end } = useDenoiseStatus()
+    const token = begin("full-tier")
+    vi.advanceTimersByTime(3500)
+    expect(status.value.active).toBe(true)
+    expect(status.value.elapsedMs).toBe(3500)
+    end(token)
+    expect(status.value).toEqual({ active: false, kind: null, elapsedMs: 0 })
+    vi.advanceTimersByTime(5000)
+    expect(status.value.elapsedMs).toBe(0)
+  })
+
+  it("二次 begin 重置 kind 与计时（代次取代，角标不闪烁）", () => {
+    const { status, begin } = useDenoiseStatus()
+    begin("fit-reload")
+    vi.advanceTimersByTime(3000)
+    begin("export-prep")
+    expect(status.value).toEqual({ active: true, kind: "export-prep", elapsedMs: 0 })
+    vi.advanceTimersByTime(1000)
+    expect(status.value.elapsedMs).toBe(1000)
+  })
+
+  it("旧代次 end 不收口新角标（代次守卫）", () => {
+    const { status, begin, end } = useDenoiseStatus()
+    const oldToken = begin("fit-reload")
+    begin("full-tier")
+    end(oldToken)
+    expect(status.value.active).toBe(true)
+    expect(status.value.kind).toBe("full-tier")
+  })
+
+  it("dispose 清状态且后续节拍不再写入（卸载语义）", () => {
+    const { status, begin, dispose } = useDenoiseStatus()
+    begin("fit-reload")
+    dispose()
+    expect(status.value.active).toBe(false)
+    vi.advanceTimersByTime(2000)
+    expect(status.value.elapsedMs).toBe(0)
+  })
 })

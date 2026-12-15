@@ -294,9 +294,9 @@ export function statusText(kind: DenoiseWaitKind, elapsedMs: number): string
 // composable：封装 1s 节拍 interval 的生命周期
 export function useDenoiseStatus(): {
   status: Ref<{ active: boolean; kind: DenoiseWaitKind | null; elapsedMs: number }>
-  begin(kind: DenoiseWaitKind): void   // 重复调用=代次取代：kind/计时重置，角标不闪烁
-  end(): void                          // active=false、计时清零
-  dispose(): void                      // 卸载清 interval
+  begin(kind: DenoiseWaitKind): number   // 返回代次 token；重复调用=代次取代：kind/计时重置，角标不闪烁
+  end(token: number): void               // 仅最新代次可收口，旧请求的 finally 是空操作
+  dispose(): void                        // 卸载清 interval
 }
 ```
 

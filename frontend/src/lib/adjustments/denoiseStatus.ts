@@ -5,6 +5,8 @@
  * 设计依据：docs/superpowers/specs/2026-12-14-image-denoise-design.md §10.5
  */
 
+import { ref } from "vue"
+
 export type DenoiseWaitKind = "fit-reload" | "full-tier" | "export-prep"
 
 export interface DenoiseWaitStatus {
@@ -38,4 +40,70 @@ export function statusText(kind: DenoiseWaitKind, elapsedMs: number): string {
   const seconds = Math.floor(Math.max(0, elapsedMs) / 1000)
   const text = `${WAIT_BASE_TEXT[kind]} · ${seconds}s`
   return elapsedMs >= SLOW_HINT_AFTER_MS ? `${text} ${WAIT_SLOW_TEXT[kind]}` : text
+}
+
+/** 计时节拍：整数秒展示；spinner 由 CSS 自转，不依赖该节拍 */
+const TICK_MS = 1000
+
+/**
+ * 降噪等待状态 composable。
+ * - begin() 返回代次 token；end(token) 仅在 token 仍是最新代次时收口，
+ *   旧请求先结束不会清掉新角标（对齐 spec §12 代次语义，与视图 sourceLoadToken 同构）
+ * - 不在内部注册 onUnmounted：脱离组件的单测可直接调用；视图在自己的
+ *   onUnmounted 里显式 dispose()
+ * - interval 每秒只负责触发 Vue 重渲染；elapsedMs 由 getter 实时取 Date.now() 差值，
+ *   任意时刻读取（含 fake timers 非整秒推进后）都是精确值，inactive 时恒为 0
+ */
+export function useDenoiseStatus() {
+  const status = ref<DenoiseWaitStatus>({ active: false, kind: null, elapsedMs: 0 })
+  let generation = 0
+  let timer: number | null = null
+  let startedAt = 0
+
+  function clearTimer(): void {
+    if (timer !== null) {
+      window.clearInterval(timer)
+      timer = null
+    }
+  }
+
+  /** 状态快照：elapsedMs 实时计算，interval 节拍之间读取也不残留上一整秒旧值 */
+  function snapshot(active: boolean, kind: DenoiseWaitKind | null): DenoiseWaitStatus {
+    return {
+      active,
+      kind,
+      get elapsedMs(): number {
+        return active ? Date.now() - startedAt : 0
+      },
+    }
+  }
+
+  function begin(kind: DenoiseWaitKind): number {
+    generation += 1
+    const token = generation
+    clearTimer()
+    startedAt = Date.now()
+    status.value = snapshot(true, kind)
+    timer = window.setInterval(() => {
+      // 防御：interval 触发前若已被新代次取代，绝不写旧状态
+      if (token !== generation) return
+      status.value = snapshot(true, kind)
+    }, TICK_MS)
+    return token
+  }
+
+  function end(token: number): void {
+    if (token !== generation) return
+    generation += 1
+    clearTimer()
+    status.value = snapshot(false, null)
+  }
+
+  function dispose(): void {
+    generation += 1
+    clearTimer()
+    status.value = snapshot(false, null)
+  }
+
+  return { status, begin, end, dispose }
 }
