@@ -38,7 +38,7 @@
 **Interfaces:**
 - Produces: 包导出的全部既有名字（签名逐字保留）；`facade.load_pil_image` 成为新的 monkeypatch 目标。
 
-- [ ] **Step 1: 建 types.py**
+- [x] **Step 1: 建 types.py**
 
 从旧 `denoiser.py` 剪切以下内容到 `types.py`（含原文 docstring/注释）：模块 docstring 改为「降噪引擎公共类型与常量」；`StrategyUnavailable`、`CHROMA_LUMA_H_MAX`、`CHROMA_HCOLOR_MAX`、`DEFAULT_CHROMA_STRENGTH`、`STRENGTH_STEPS`、`PREVIEW_LONG_EDGE`、`VALID_STRATEGIES`、`DenoiseRequest`、`DenoiseResult`。
 
@@ -54,11 +54,11 @@ class DenoiseResult:
     rel_noise: float | None
 ```
 
-- [ ] **Step 2: 建 pure.py**
+- [x] **Step 2: 建 pure.py**
 
 剪切纯函数：`quantize_strength`、`chroma_h_params`、`strength_tag`、`relative_noise`、`_to_uint8`（保留模块私有，下划线开头）。import 从 `.types` 取常量、从 cv2/numpy 取依赖。
 
-- [ ] **Step 3: 建 chroma_cpu.py**
+- [x] **Step 3: 建 chroma_cpu.py**
 
 剪切 `chroma_split(img01, strength)` 全文，import 改为：
 
@@ -68,7 +68,7 @@ import numpy as np
 from .pure import _to_uint8, quantize_strength
 ```
 
-- [ ] **Step 4: 建 facade.py，Denoiser 类原样落地**
+- [x] **Step 4: 建 facade.py，Denoiser 类原样落地**
 
 把旧 `Denoiser` 类整体搬入，import 调整为包内相对导入；`load_pil_image` 改为模块级名字（测试补丁目标）：
 
@@ -148,7 +148,7 @@ class Denoiser:
         return DenoiseResult(out_img, True, "chroma", strength_q, rel_noise)
 ```
 
-- [ ] **Step 5: 建 __init__.py re-export 垫片**
+- [x] **Step 5: 建 __init__.py re-export 垫片**
 
 ```python
 """降噪引擎对外契约（denoiser.py 单文件已重构为 denoise 小包，导入路径保持不变）。"""
@@ -183,7 +183,7 @@ __all__ = [
 
 删除旧 `backend/src/myphoto/services/denoiser.py`。
 
-- [ ] **Step 6: 更新测试的 monkeypatch 目标**
+- [x] **Step 6: 更新测试的 monkeypatch 目标**
 
 `test_denoiser.py` 中：
 
@@ -201,12 +201,12 @@ monkeypatch.setattr(mod, "load_pil_image", lambda *a, **k: fake.copy())
 
 `test_routes_media.py` 的 `_patch_denoiser` 里 `from myphoto.services import denoiser as mod` 改为 `from myphoto.services.denoise import facade as mod`；`monkeypatch.setattr(mod.Denoiser, "denoise", ...)` 是类方法补丁，类对象身份不变，无需其他改动。
 
-- [ ] **Step 7: 跑全量后端测试验证纯搬家**
+- [x] **Step 7: 跑全量后端测试验证纯搬家**
 
 Run: `python -m pytest backend/tests -q`
 Expected: 与重构前相同（927 pass / 6 skip 基线，零失败）。另跑 `python -c "import myphoto.services.denoiser as m; print(len(m.__all__))"` 输出 15。
 
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add backend/src/myphoto/services/denoise backend/tests/test_denoiser.py backend/tests/test_routes_media.py
@@ -231,7 +231,7 @@ git commit -m "refactor(denoise): denoiser 单文件重构为 denoise 小包，�
   - `hann_2d(height: int, width: int) -> np.ndarray`（float32，H×W×1，端点加 1e-8）
   - `merge_strips(strips: list[np.ndarray], spans: list[tuple[int, int]], canvas_w: int, overlap: int) -> np.ndarray`，strips 为 uint8 RGB，输出 uint8 RGB（H×canvas_w×3）
 
-- [ ] **Step 1: 写失败测试（预算公式锚点 = spec §4.2 全部扫点）**
+- [x] **Step 1: 写失败测试（预算公式锚点 = spec §4.2 全部扫点）**
 
 ```python
 """tiling 纯函数单测：公式锚点来自 2026-12-15 Iris Xe 实测扫点。"""
@@ -319,12 +319,12 @@ def test_fallback_budget_constant_is_1p5_gib():
     assert OCL_FALLBACK_BUDGET == int(1.5 * GIB)
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `python -m pytest backend/tests/test_denoise_tiling.py -q`
 Expected: FAIL，`ModuleNotFoundError: No module named 'myphoto.services.denoise.tiling'`
 
-- [ ] **Step 3: 实现 tiling.py**
+- [x] **Step 3: 实现 tiling.py**
 
 ```python
 """OpenCL/NAFNet 共用的分块纯函数：scratch 预算、竖条规划、Hann 融合。
@@ -435,12 +435,12 @@ def merge_strips(
     return np.clip(merged + 0.5, 0, 255).astype(np.uint8)
 ```
 
-- [ ] **Step 4: 跑测试确认通过**
+- [x] **Step 4: 跑测试确认通过**
 
 Run: `python -m pytest backend/tests/test_denoise_tiling.py -q`
 Expected: 8 passed。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add backend/src/myphoto/services/denoise/tiling.py backend/tests/test_denoise_tiling.py
@@ -462,7 +462,7 @@ git commit -m "feat(denoise): tiling 纯函数——scratch 预算、竖条规�
   - `resolve_chroma_plan(config_value: str) -> ChromaPlan`，`ChromaPlan = dataclass(backend: str, reason: str | None)`，backend ∈ `opencl|cpu`
   - `class ChromaOclExecutor`：`backend_tag = "opencl"`；`render(image: PILImage.Image, strength_q: float) -> PILImage.Image`（输入已是目标尺寸的 RGB PIL）
 
-- [ ] **Step 1: 写失败测试（plan 解析不依赖真机 GPU，monkeypatch cv2.ocl）**
+- [x] **Step 1: 写失败测试（plan 解析不依赖真机 GPU，monkeypatch cv2.ocl）**
 
 ```python
 """OCL 执行器测试：plan 解析纯 monkeypatch；真机执行部分按能力 skip。"""
@@ -527,12 +527,12 @@ def test_executor_small_image_runs_on_gpu():
     assert out.size == img.size and out.mode == "RGB"
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `python -m pytest backend/tests/test_denoise_ocl.py -q`
 Expected: FAIL，模块不存在。
 
-- [ ] **Step 3: 实现 chroma_ocl.py**
+- [x] **Step 3: 实现 chroma_ocl.py**
 
 ```python
 """chroma-split 的 OpenCL 执行器（OpenCV 5 T-API/UMat）。
@@ -643,12 +643,12 @@ class ChromaOclExecutor:
             raise ChromaOclError(str(exc)) from exc
 ```
 
-- [ ] **Step 4: 跑测试**
+- [x] **Step 4: 跑测试**
 
 Run: `python -m pytest backend/tests/test_denoise_ocl.py -q`
 Expected: 5 个 plan 测试 pass；真机有 Iris Xe 时执行器测试也 pass（本机应 pass），无 GPU 环境 1 个 skip。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add backend/src/myphoto/services/denoise/chroma_ocl.py backend/tests/test_denoise_ocl.py
@@ -670,7 +670,7 @@ git commit -m "feat(denoise): OpenCL chroma 执行器与 chroma_device 执行计
   - `Denoiser.backend_tag_for(strategy: str) -> str`（计划标签，供缓存层查路径/锁键）
   - 构造签名扩展为 `Denoiser(models_dir, device="auto", chroma_device="auto")`
 
-- [ ] **Step 1: 写失败测试（回退语义 + 标签）**
+- [x] **Step 1: 写失败测试（回退语义 + 标签）**
 
 追加到 `test_denoiser.py`：
 
@@ -715,12 +715,12 @@ def test_denoiser_uses_opencl_tag_on_success(tmp_path, monkeypatch):
     assert res.backend == "opencl"
 ```
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `python -m pytest backend/tests/test_denoiser.py -q`
 Expected: FAIL（`backend_tag_for` 不存在 / DenoiseResult 缺字段）。
 
-- [ ] **Step 3: types.py 加字段**
+- [x] **Step 3: types.py 加字段**
 
 ```python
 @dataclass
@@ -733,7 +733,7 @@ class DenoiseResult:
     backend: str = "cpu"        # 实际产出执行器：cpu|opencl（Phase 4 扩 openvino|ort-cuda|ort-cpu）
 ```
 
-- [ ] **Step 4: 改 facade.py**
+- [x] **Step 4: 改 facade.py**
 
 关键改动：构造接收 `chroma_device`、惰性解析 plan、持有两个执行器；`denoise()` 的 chroma 分支按 plan 选路，OCL 异常整图回退 CPU；所有返回路径带 backend。完整替换 `Denoiser` 类：
 
@@ -795,18 +795,18 @@ class Denoiser:
 
 facade 顶部补 import：`from .chroma_ocl import ChromaOclError, ChromaOclExecutor, ChromaPlan, resolve_chroma_plan` 与 `from .pure import _to_uint8`。
 
-- [ ] **Step 5: 更新所有 DenoiseResult 构造点**
+- [x] **Step 5: 更新所有 DenoiseResult 构造点**
 
 - `test_routes_media.py` `_patch_denoiser` 的 fake 加 `backend="cpu"`。
 - `test_thumbnails.py` `_FakeDenoiser.denoise` 的 DenoiseResult 加 `backend="cpu"`，并给 `_FakeDenoiser` 加 `def backend_tag_for(self, strategy): return "cpu"`。
 - 全仓搜 `DenoiseResult(` 确认无遗漏（`grep -rn "DenoiseResult(" backend/`）。
 
-- [ ] **Step 6: 跑测试**
+- [x] **Step 6: 跑测试**
 
 Run: `python -m pytest backend/tests/test_denoiser.py backend/tests/test_thumbnails.py backend/tests/test_routes_media.py -q`
 Expected: 全 pass（含 3 个新回退测试）。
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add backend/src/myphoto/services/denoise backend/tests
@@ -827,7 +827,7 @@ git commit -m "feat(denoise): 门面接入 OCL 执行器与 CPU 整图回退，D
   - `ensure_denoise(...) -> tuple[Path, DenoiseResult | None, str]`（末位是实际 backend_tag）
   - `_render_denoise(..., out)` 不变
 
-- [ ] **Step 1: 改测试到四段键（先红）**
+- [x] **Step 1: 改测试到四段键（先红）**
 
 把 `test_thumbnails.py` 降噪段整体更新：
 
@@ -892,12 +892,12 @@ async def test_ensure_denoise_fallback_writes_cpu_tagged_file(tmp_path):
 
 其余既有测试（distinct_params、concurrent、quantized bucket）把解包改成三元组、`_FakeDenoiser()` 构造不变。
 
-- [ ] **Step 2: 运行确认失败**
+- [x] **Step 2: 运行确认失败**
 
 Run: `python -m pytest backend/tests/test_thumbnails.py -q`
 Expected: FAIL（签名/路径不匹配）。
 
-- [ ] **Step 3: 改 thumbnails.py**
+- [x] **Step 3: 改 thumbnails.py**
 
 ```python
 def denoise_cache_path(self, sha1, strategy, backend_tag, size_tag, strength_tag):
@@ -940,12 +940,12 @@ async def ensure_denoise(self, sha1, source_path, is_raw, req, denoiser, quality
 
 注意：`_render_denoise` 仍把图存到传入的 `planned`；回退分支保存 actual 后删除 planned 文件。
 
-- [ ] **Step 4: 跑测试**
+- [x] **Step 4: 跑测试**
 
 Run: `python -m pytest backend/tests/test_thumbnails.py -q`
 Expected: 全 pass。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add backend/src/myphoto/imaging/thumbnails.py backend/tests/test_thumbnails.py
@@ -962,7 +962,7 @@ git commit -m "feat(denoise): 降噪缓存键加 backend 段，回退结果按�
 - Modify: `backend/src/myphoto/api/routes/media.py:232-271`
 - Modify: `backend/tests/test_config.py`、`backend/tests/test_routes_media.py`
 
-- [ ] **Step 1: config 测试先行**
+- [x] **Step 1: config 测试先行**
 
 `test_config.py` 追加：
 
@@ -981,7 +981,7 @@ def test_chroma_device_illegal_falls_back_auto(tmp_path):
     assert load_or_init(p).denoise_chroma_device == "auto"
 ```
 
-- [ ] **Step 2: 实现 config**
+- [x] **Step 2: 实现 config**
 
 `AppConfig` 加字段 `denoise_chroma_device: str  # auto|opencl|cpu`；`_DEFAULT_TEMPLATE` 的 `[denoise]` 注释段加：
 
@@ -1000,7 +1000,7 @@ if denoise_chroma_device not in ("auto", "opencl", "cpu"):
 
 构造 AppConfig 处传 `denoise_chroma_device=denoise_chroma_device`。
 
-- [ ] **Step 3: main.py 装配传参**
+- [x] **Step 3: main.py 装配传参**
 
 ```python
 app.state.denoiser = Denoiser(
@@ -1010,14 +1010,14 @@ app.state.denoiser = Denoiser(
 )
 ```
 
-- [ ] **Step 4: 路由测试更新（ETag 四段 + 新头）**
+- [x] **Step 4: 路由测试更新（ETag 四段 + 新头）**
 
 `test_routes_media.py`：
 - `test_denoise_returns_jpeg...` 的 ETag 断言改为 `f'"{sha1}-chroma-cpu-1600-s050"'`（测试环境无 OCL 计划，tag=cpu），并加 `assert r.headers["x-denoise-backend"] == "cpu"`。
 - `test_denoise_second_request_hits_cache` 加第二次请求 `x-denoise-backend == "cpu"`（缓存命中也带头）。
 - 其余 ETag 结尾断言（s100）保持后缀匹配即可。
 
-- [ ] **Step 5: 实现路由改造（media.py）**
+- [x] **Step 5: 实现路由改造（media.py）**
 
 `ensure_denoise` 调用改三元组接收：
 
@@ -1048,12 +1048,12 @@ if rel_noise is not None:
     headers["X-Rel-Noise"] = rel_noise
 ```
 
-- [ ] **Step 6: 跑全量后端测试**
+- [x] **Step 6: 跑全量后端测试**
 
 Run: `python -m pytest backend/tests -q`
 Expected: 全绿，记录新总数（基线 927 pass/6 skip + 本 phase 新增）。
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add backend/src/myphoto/core/config.py backend/src/myphoto/main.py backend/src/myphoto/api/routes/media.py backend/tests
@@ -1066,7 +1066,7 @@ git commit -m "feat(denoise): chroma_device 配置与 X-Denoise-Backend 头，ET
 
 **Files:** 无代码改动；产出冒烟记录（可贴进 PR 描述或 `.superpowers/sdd/` 账本）。
 
-- [ ] **Step 1: 自动化全量**
+- [x] **Step 1: 自动化全量**
 
 Run: `python -m pytest backend/tests -q` 与前端 `cd frontend && npm run test:run`（前端本 phase 应零变化全绿）、`npm run type-check`。
 
