@@ -34,6 +34,11 @@ class _FakeRawOrtSession:
     def __init__(self):
         self.calls = []
         self.output = np.full((1, 3, 4, 4), 0.7, dtype=np.float32)
+        # 与真实 ORT 一致：get_providers() 是实际初始化成功的 EP，可能少于请求列表
+        self.providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+
+    def get_providers(self):
+        return list(self.providers)
 
     def run(self, output_names, input_feed):
         self.calls.append((output_names, input_feed))
@@ -234,7 +239,7 @@ def test_ort_session_adapter_translates_run_signature():
 
 
 @pytest.mark.parametrize("backend", ["ort-cpu", "ort-cuda"])
-def test_build_session_wraps_raw_ort_for_both_backends(monkeypatch, tmp_path, backend):
+def test_build_session_wraps_raw_ort_for_both_backends(monkeypatch, tmp_path, backend, caplog):
     model = _stub_model(tmp_path)
     fake_ort = _FakeOrtModule()
     monkeypatch.setitem(sys.modules, "onnxruntime", fake_ort)
@@ -243,7 +248,8 @@ def test_build_session_wraps_raw_ort_for_both_backends(monkeypatch, tmp_path, ba
         inference_mod, "preload_cuda_dlls", lambda: preload_calls.append("preload")
     )
 
-    session = nafnet._build_session(model, nafnet.NafnetPlan(backend, None))
+    with caplog.at_level("INFO", logger="myphoto.denoise.nafnet"):
+        session = nafnet._build_session(model, nafnet.NafnetPlan(backend, None))
 
     # 两个 ORT 分支都必须包成 _OrtSessionAdapter，否则 render 会按单参 run 调用原始会话
     assert isinstance(session, nafnet._OrtSessionAdapter)
@@ -261,9 +267,29 @@ def test_build_session_wraps_raw_ort_for_both_backends(monkeypatch, tmp_path, ba
     if backend == "ort-cuda":
         assert preload_calls == ["preload"]
         assert "CUDAExecutionProvider" in providers
+        assert "NAFNet ORT 实际 providers" in caplog.text
+        assert "CUDAExecutionProvider" in caplog.text
     else:
         assert preload_calls == []
         assert providers == ["CPUExecutionProvider"]
+
+
+def test_ort_cuda_rejects_cpu_only_actual_providers_on_render(monkeypatch, tmp_path):
+    model = _stub_model(tmp_path)
+    fake_ort = _FakeOrtModule()
+    fake_ort.raw.providers = ["CPUExecutionProvider"]
+    monkeypatch.setitem(sys.modules, "onnxruntime", fake_ort)
+    monkeypatch.setattr(inference_mod, "preload_cuda_dlls", lambda: None)
+    runner = NafnetRunner(model, nafnet.NafnetPlan("ort-cuda", None))
+
+    with pytest.raises(nafnet.NafnetUnavailable) as excinfo:
+        runner.render(PILImage.new("RGB", (64, 64)), 0.5)
+
+    message = str(excinfo.value)
+    assert "CUDAExecutionProvider" in message
+    assert "providers=['CPUExecutionProvider']" in message
+    assert runner._session is None                 # 不发布 CPU-only 适配器，也不写 ort-cuda 缓存
+    assert len(fake_ort.init_calls) == 1
 
 
 def test_ov_compiled_cache_reuses_compiled_but_not_requests():

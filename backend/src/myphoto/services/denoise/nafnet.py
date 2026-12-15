@@ -109,6 +109,13 @@ def _build_session(model_path: Path, plan: NafnetPlan):
             str(model_path),
             providers=select_ort_providers("cuda", _ort_providers()),
         )
+        actual_providers = list(raw.get_providers())
+        if "CUDAExecutionProvider" not in actual_providers:
+            raise NafnetUnavailable(
+                "ORT-CUDA 会话未能启用 CUDAExecutionProvider"
+                f"（实际 providers={actual_providers}），请检查 CUDA/cuDNN 运行库"
+            )
+        log.info("NAFNet ORT 实际 providers: %s", actual_providers)
         return _OrtSessionAdapter(raw)
     if plan.backend == "ort-cpu":
         import onnxruntime as ort
