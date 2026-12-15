@@ -33,3 +33,4 @@ class DenoiseResult:
     strategy: str
     strength_q: float
     rel_noise: float | None
+    backend: str = "cpu"        # 实际产出执行器：cpu|opencl（Phase 4 扩 openvino|ort-cuda|ort-cpu）

@@ -460,6 +460,7 @@ def _patch_denoiser(monkeypatch, applied=True, rel_noise=0.12):
             strategy=req.strategy,
             strength_q=req.strength,
             rel_noise=rel_noise,
+            backend="cpu",
         )
 
     monkeypatch.setattr(mod.Denoiser, "denoise", _fake_denoise)

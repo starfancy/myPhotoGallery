@@ -147,3 +147,43 @@ def test_denoiser_nafnet_raises_even_when_model_file_present(tmp_path):
     assert d.nafnet_available() is True          # 文件门控保持只查存在性
     with pytest.raises(StrategyUnavailable):
         d.denoise("x.jpg", False, DenoiseRequest("nafnet", 0.5, 1600))
+
+
+def test_denoiser_backend_tag_for_chroma(monkeypatch, tmp_path):
+    from myphoto.services.denoise import facade
+    d = facade.Denoiser(tmp_path / "models", chroma_device="cpu")
+    assert d.backend_tag_for("chroma") == "cpu"
+
+
+def test_denoiser_falls_back_to_cpu_when_ocl_raises(tmp_path, monkeypatch):
+    from myphoto.services.denoise import facade
+    from myphoto.services.denoise.chroma_ocl import ChromaOclError
+
+    d = facade.Denoiser(tmp_path / "models", chroma_device="opencl")
+    # 伪造 OCL 可用但执行必炸
+    monkeypatch.setattr(facade, "resolve_chroma_plan",
+                        lambda cfg: facade.ChromaPlan("opencl", None))
+    def _boom(self, image, strength_q):
+        raise ChromaOclError("simulated")
+    monkeypatch.setattr(facade.ChromaOclExecutor, "render", _boom)
+
+    fake = PILImage.new("RGB", (320, 240), (100, 100, 100))
+    monkeypatch.setattr(facade, "load_pil_image", lambda *a, **k: fake.copy())
+
+    res = d.denoise("x.jpg", False, DenoiseRequest("chroma", 0.5, 1600))
+    assert res.applied is True and res.backend == "cpu"
+
+
+def test_denoiser_uses_opencl_tag_on_success(tmp_path, monkeypatch):
+    from myphoto.services.denoise import facade
+    d = facade.Denoiser(tmp_path / "models", chroma_device="opencl")
+    monkeypatch.setattr(facade, "resolve_chroma_plan",
+                        lambda cfg: facade.ChromaPlan("opencl", None))
+    monkeypatch.setattr(
+        facade.ChromaOclExecutor, "render",
+        lambda self, image, strength_q: image,
+    )
+    fake = PILImage.new("RGB", (320, 240), (100, 100, 100))
+    monkeypatch.setattr(facade, "load_pil_image", lambda *a, **k: fake.copy())
+    res = d.denoise("x.jpg", False, DenoiseRequest("chroma", 0.5, 1600))
+    assert res.backend == "opencl"

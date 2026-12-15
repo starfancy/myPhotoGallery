@@ -201,12 +201,15 @@ class _FakeDenoiser:
     def __init__(self):
         self.calls = 0
 
+    def backend_tag_for(self, strategy):
+        return "cpu"
+
     def denoise(self, source, is_raw, req):
         self.calls += 1
         img = PILImage.new("RGB", (320, 240), (10, 20, 30))
         return DenoiseResult(
             image=img, applied=(req.strength > 0), strategy=req.strategy,
-            strength_q=req.strength, rel_noise=0.0,
+            strength_q=req.strength, rel_noise=0.0, backend="cpu",
         )
 
 
