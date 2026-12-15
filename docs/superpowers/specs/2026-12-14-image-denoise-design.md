@@ -315,7 +315,7 @@ export function useDenoiseStatus(): {
 
 **接入点（均在 `FilterPreviewView.vue`）**：
 
-- `reloadSourceImage()`：入口按 active 决定 `begin("fit-reload")`，`finally` 内 `end()`，取代裸的 `sourceLoading` 布尔翻转；失败降级（alert + 关降噪 + 回退原图，见 §12）逻辑不动，角标先于 alert 清除
+- `reloadSourceImage()`：入口按 active 决定 `begin("fit-reload")`，`finally` 内 `end(token)`，取代裸的 `sourceLoading` 布尔翻转；失败降级（alert + 关降噪 + 回退原图，见 §12）逻辑不动，角标在 finally 统一收口（alert 弹出期间保持挂载，恢复加载结束后关闭）
 - 100% 档切换（现有 `tierLoading` 段）：降噪激活时 `begin("full-tier")`，同 `finally` 收口
 - `onDownloadOriginal`：现有 `denoiseOn` 为真时 `begin("export-prep")`，`finally` 收口；导出在途拦截记账的 `sourceRefreshPending` 补刷自然归入 fit-reload
 - `onUnmounted` 调 `dispose()`，无 interval 泄漏

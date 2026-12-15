@@ -58,7 +58,6 @@ export function useDenoiseStatus() {
   const status = ref<DenoiseWaitStatus>({ active: false, kind: null, elapsedMs: 0 })
   let generation = 0
   let timer: number | null = null
-  let startedAt = 0
 
   function clearTimer(): void {
     if (timer !== null) {
@@ -67,13 +66,17 @@ export function useDenoiseStatus() {
     }
   }
 
-  /** 状态快照：elapsedMs 实时计算，interval 节拍之间读取也不残留上一整秒旧值 */
-  function snapshot(active: boolean, kind: DenoiseWaitKind | null): DenoiseWaitStatus {
+  /** 状态快照：起点自包含，elapsedMs 实时计算，interval 节拍之间读取也不残留上一整秒旧值 */
+  function snapshot(
+    active: boolean,
+    kind: DenoiseWaitKind | null,
+    start: number,
+  ): DenoiseWaitStatus {
     return {
       active,
       kind,
       get elapsedMs(): number {
-        return active ? Date.now() - startedAt : 0
+        return active ? Date.now() - start : 0
       },
     }
   }
@@ -82,12 +85,12 @@ export function useDenoiseStatus() {
     generation += 1
     const token = generation
     clearTimer()
-    startedAt = Date.now()
-    status.value = snapshot(true, kind)
+    const start = Date.now()
+    status.value = snapshot(true, kind, start)
     timer = window.setInterval(() => {
       // 防御：interval 触发前若已被新代次取代，绝不写旧状态
       if (token !== generation) return
-      status.value = snapshot(true, kind)
+      status.value = snapshot(true, kind, start)
     }, TICK_MS)
     return token
   }
@@ -96,13 +99,13 @@ export function useDenoiseStatus() {
     if (token !== generation) return
     generation += 1
     clearTimer()
-    status.value = snapshot(false, null)
+    status.value = snapshot(false, null, 0)
   }
 
   function dispose(): void {
     generation += 1
     clearTimer()
-    status.value = snapshot(false, null)
+    status.value = snapshot(false, null, 0)
   }
 
   return { status, begin, end, dispose }

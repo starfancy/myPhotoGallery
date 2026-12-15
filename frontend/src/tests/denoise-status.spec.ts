@@ -97,4 +97,23 @@ describe("useDenoiseStatus", () => {
     vi.advanceTimersByTime(2000)
     expect(status.value.elapsedMs).toBe(0)
   })
+
+  it("end(token)/dispose 真正清掉 begin 安装的 interval 句柄（clearInterval 契约）", () => {
+    const setSpy = vi.spyOn(window, "setInterval")
+    const clearSpy = vi.spyOn(window, "clearInterval")
+    const { begin, end, dispose } = useDenoiseStatus()
+
+    const token = begin("fit-reload")
+    const handle = setSpy.mock.results[0]?.value as number
+    end(token)
+    expect(clearSpy).toHaveBeenCalledWith(handle)
+
+    begin("full-tier")
+    const handle2 = setSpy.mock.results[1]?.value as number
+    dispose()
+    expect(clearSpy).toHaveBeenCalledWith(handle2)
+
+    setSpy.mockRestore()
+    clearSpy.mockRestore()
+  })
 })

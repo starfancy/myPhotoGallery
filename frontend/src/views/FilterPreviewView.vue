@@ -1563,6 +1563,12 @@ async function renderThumbs() {
 @keyframes fp-spin {
   to { transform: rotate(360deg); }
 }
+/* 尊重系统「减少动态效果」：停转后静态强调色环 + 文案仍传达进行中状态 */
+@media (prefers-reduced-motion: reduce) {
+  .fp-spinner {
+    animation: none;
+  }
+}
 .fp-controls {
   display: flex; gap: 16px; align-items: center;
   padding: 10px 16px; border-top: 1px solid #222;
