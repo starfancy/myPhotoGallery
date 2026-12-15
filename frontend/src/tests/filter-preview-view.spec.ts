@@ -1949,6 +1949,96 @@ describe("FilterPreviewView", () => {
       }
     })
 
+    it.each(["409", "late-success"] as const)(
+      "hold 恢复属于过期图源代次时静默丢弃：%s",
+      async (outcome) => {
+        const imageUrls: string[] = []
+        recordingImage(imageUrls)
+        stubUrl()
+        const baseFetch = capsAwareFetch(DENOISE_CAPS)
+        let blockNextNafnet = false
+        let holdRequestStarted = false
+        let releaseHold!: (response: unknown) => void
+        const pendingHoldResponse = new Promise<unknown>((resolve) => {
+          releaseHold = resolve
+        })
+        const fetchFn = vi.fn(async (url: string) => {
+          const value = String(url)
+          const isNafnet = value.includes("/denoise") && value.includes("strategy=nafnet")
+          if (isNafnet && blockNextNafnet) {
+            blockNextNafnet = false
+            holdRequestStarted = true
+            return pendingHoldResponse
+          }
+          return baseFetch(url)
+        })
+        vi.stubGlobal("fetch", fetchFn)
+        const alertSpy = vi.spyOn(window, "alert").mockImplementation(() => {})
+        const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+        try {
+          const w = mount(FilterPreviewView)
+          await flushPromises()
+          const r = instances()[0]
+          const panel = await openAdjustPanel(w)
+          panel.vm.$emit("update:denoise", { ...DENOISE_ON })
+          await flushPromises()
+          panel.vm.$emit("update:denoise", {
+            enabled: true,
+            strategy: "nafnet",
+            strength: 0.5,
+          })
+          await flushPromises()
+
+          const holdBtn = w.findAll("button").find((b) => b.text().includes("按住看原图"))!
+          await holdBtn.trigger("pointerdown")
+          await flushPromises()
+          expect(imageUrls).toContain("/api/thumb/abc123?size=1600")
+
+          // H 停在 fetch；随后的 strength-commit 不改变策略，但会递增 sourceLoadToken。
+          blockNextNafnet = true
+          await holdBtn.trigger("pointerup")
+          await flushPromises()
+          expect(holdRequestStarted).toBe(true)
+
+          const setImageBeforeNewer = r.setImage.mock.calls.length
+          panel.vm.$emit("denoise-strength-commit")
+          await flushPromises()
+          await flushPromises()
+          const setImageAfterNewer = r.setImage.mock.calls.length
+          expect(setImageAfterNewer).toBeGreaterThan(setImageBeforeNewer)
+          const urlsAfterNewer = imageFetchUrls(fetchFn)
+          expect(
+            urlsAfterNewer.filter((u) => u.includes("strategy=nafnet")),
+          ).toHaveLength(3) // 初始切策略、H、更新的 reload 各一次
+
+          // 新代次完成后才释放旧 H：409 不得降级，成功响应不得覆盖新纹理。
+          releaseHold(outcome === "409"
+            ? {
+                ok: false,
+                status: 409,
+                headers: { get: () => null },
+                json: async () => ({ error: { code: "strategy_unavailable", message: "x" } }),
+              }
+            : okImageResponse(null))
+          await flushPromises()
+          await flushPromises()
+          await flushPromises()
+
+          expect(alertSpy).not.toHaveBeenCalled()
+          expect(warnSpy).not.toHaveBeenCalled()
+          expect(panel.props("denoise").strategy).toBe("nafnet")
+          expect(panel.props("denoise").enabled).toBe(true)
+          expect(imageFetchUrls(fetchFn)).toEqual(urlsAfterNewer)
+          expect(imageFetchUrls(fetchFn).at(-1)).toContain("strategy=nafnet")
+          expect(r.setImage).toHaveBeenCalledTimes(setImageAfterNewer)
+        } finally {
+          warnSpy.mockRestore()
+          alertSpy.mockRestore()
+          vi.unstubAllGlobals()
+        }
+      },
+    )
+
     it("R4 100% 档按住看原图：临时换 fullSizeImageUrl 非降噪源，松开恢复 denoise full", async () => {
       const imageUrls: string[] = []
       recordingImage(imageUrls)

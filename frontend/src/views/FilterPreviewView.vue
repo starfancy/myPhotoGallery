@@ -1123,15 +1123,22 @@ function holdEnd() {
 async function holdRestoreDenoise(): Promise<void> {
   // 防御性短路：松手恢复期间若导出恰好开始，不得再换纹理破坏导出快照
   if (!renderer || imageId === null || downloadingOriginal.value) return
+  // hold 不递增代次：只允许覆盖发起时的图源世代；期间有更新的 reload 就静默丢弃本次结果
+  const requestToken = sourceLoadToken
   try {
     const size = previewTier.value === "full" ? "full" : "1600"
     const { img } = await fetchSourceImage(sourceUrl(size))
-    if (cancelled || !renderer || downloadingOriginal.value) return
+    if (
+      cancelled ||
+      requestToken !== sourceLoadToken ||
+      !renderer ||
+      downloadingOriginal.value
+    ) return
     renderer.setImage(img)
     renderer.render(currentMix)
     fitCanvas()
   } catch (err) {
-    if (cancelled) return
+    if (cancelled || requestToken !== sourceLoadToken) return
     if (isNafnetUnavailableError(err)) {
       // 用户已关闭降噪/切走策略：旧 hold 请求的 409 不再改状态，也不另发恢复请求。
       if (isDenoiseActive(denoise.value) && denoise.value.strategy === "nafnet") {
