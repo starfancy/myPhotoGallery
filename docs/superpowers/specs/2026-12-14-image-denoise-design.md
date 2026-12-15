@@ -42,6 +42,8 @@
 - 局部降噪（径向/渐变蒙版、笔刷）、人脸/皮肤专属磨皮
 - RAW Bayer 域降噪（ELD/PMRID 等）——v1 对 RAW 作用于其渲染后的 RGB（内嵌预览优先）
 - 前端 OpenCV.js / WASM 降噪——不引入重依赖，预览统一走后端
+- 降噪执行的真实百分比进度条与请求取消按钮：v1 端点为同步 GET、无阶段进度可上报，状态显示只做 spinner+已用秒数的非阻塞角标；异步作业化、真实进度与 AbortController 取消随 NAFNet 期（见 §14 第 3 期）
+- 调整面板内联的第二处状态显示——侧栏可收起，舞台角标保底，不做冗余双显
 - 降噪参数入库、预设保存与同步
 - 视频降噪、JPEG 块效应专用去块（deblock）
 - 新增 Python / npm 依赖；NAFNet 模型不进基础部署与 git
@@ -265,7 +267,7 @@ export function editorSourceUrl(imageId, isRaw, denoise: DenoiseState | null, si
 
 交互约定：
 
-- 滑块 `input` 只更新本地 state，**松手 `change` 才发起后端请求**（chroma 适屏亚秒~2s，不逐帧请求）；请求期间保留旧画面 + 非阻塞加载态，完成后替换图源
+- 滑块 `input` 只更新本地 state，**松手 `change` 才发起后端请求**（chroma 适屏亚秒~2s，不逐帧请求）；请求期间保留旧画面 + 非阻塞状态角标（形态与文案见 §10.5），完成后替换图源
 - 切换档位/强度触发新 URL，浏览器与服务端两层 immutable 缓存兜底；同参数二次切换零请求
 - 「按住看原图」绕过降噪与全部调整（沿用现有机制，临时切回原始图源）
 - WebGL2 不可用不影响降噪本身（降噪在后端），但调整面板整体仍按现有降级规则禁用
@@ -275,6 +277,55 @@ export function editorSourceUrl(imageId, isRaw, denoise: DenoiseState | null, si
 - 全尺寸导出时若降噪开启，先确保 `size=full` 降噪变体就绪（端点自身缓存），再以其为输入纹理走现有 `toBlob(0.95)` 与 `injectExif` 流程
 - EXIF 回注：降噪产物是重新编码的 JPEG，导出时 `injectExif` 从原始源字节回注，与 demosaic 兜底路径行为一致（无 EXIF 则原样返回）
 - 下载 suffix 在 `edited`/`edited-full` 基础上不强制改名（降噪是编辑链的一环，不单独命名）
+
+### 10.5 执行状态显示（2026-12-15 增补）
+
+降噪单次等待量级 2s（适屏）至十几秒（全尺寸首次），仅有「降噪图加载中...」纯文本角标不足以让用户判断系统仍在工作。本期把分散在三处的等待态统一为一个**非阻塞状态角标**：纯前端实现，零后端改动、零新增 npm 依赖；真实百分比进度与取消明确不做（见 §2），随 NAFNet 异步作业期再设计。
+
+**新模块 `lib/adjustments/denoiseStatus.ts`**（与 `denoise.ts` 同目录，纯函数与 composable 分离）：
+
+```ts
+export type DenoiseWaitKind = "fit-reload" | "full-tier" | "export-prep"
+
+// 纯函数：文案与阈值，无 IO，可直接单测
+export const SLOW_HINT_AFTER_MS = 8000        // 集中常量，3060 标定只改这里
+export function statusText(kind: DenoiseWaitKind, elapsedMs: number): string
+
+// composable：封装 1s 节拍 interval 的生命周期
+export function useDenoiseStatus(): {
+  status: Ref<{ active: boolean; kind: DenoiseWaitKind | null; elapsedMs: number }>
+  begin(kind: DenoiseWaitKind): void   // 重复调用=代次取代：kind/计时重置，角标不闪烁
+  end(): void                          // active=false、计时清零
+  dispose(): void                      // 卸载清 interval
+}
+```
+
+- 计时节拍 1s，文案显示整数秒；spinner 由 CSS `@keyframes spin` 自转，不依赖节拍
+- `begin()` 的代次语义与现有 `sourceLoadToken` 一致：连续松手提交新强度时角标保持挂载、计时从头计，不出现消失再出现的闪烁
+
+**文案表**（场景文案 + 已用秒数；超过 `SLOW_HINT_AFTER_MS` 追加慢等待安抚）：
+
+| kind | 触发场景 | 基础文案示例 | ≥8s 追加 |
+| --- | --- | --- | --- |
+| `fit-reload` | 开关翻转/强度松手后的适屏换源、导出在途结束后的补刷 | `降噪预览生成中 · 3s` | `（请稍候…）` |
+| `full-tier` | 降噪开启时切 100% 档（含档内 1600→full 串行两段，共用一条计时） | `全尺寸降噪生成中 · 6s` | `（首次生成较慢，请稍候）` |
+| `export-prep` | 降噪开启时「下载原尺寸 JPEG」前的全尺寸变体准备 | `导出准备：全尺寸降噪生成中 · 10s` | 同上 |
+
+**挂载规则**：仅在 `isDenoiseActive()` 为真时 `begin()`——关闭降噪、全部复位触发的普通图源回载不挂降噪角标；「按住看原图」的临时加载短暂且静默，不显示；非降噪的 100% 切换与普通导出同样不显示。按钮既有的「加载中.../处理中...」文案全部保留，作为次级信号。
+
+**接入点（均在 `FilterPreviewView.vue`）**：
+
+- `reloadSourceImage()`：入口按 active 决定 `begin("fit-reload")`，`finally` 内 `end()`，取代裸的 `sourceLoading` 布尔翻转；失败降级（alert + 关降噪 + 回退原图，见 §12）逻辑不动，角标先于 alert 清除
+- 100% 档切换（现有 `tierLoading` 段）：降噪激活时 `begin("full-tier")`，同 `finally` 收口
+- `onDownloadOriginal`：现有 `denoiseOn` 为真时 `begin("export-prep")`，`finally` 收口；导出在途拦截记账的 `sourceRefreshPending` 补刷自然归入 fit-reload
+- `onUnmounted` 调 `dispose()`，无 interval 泄漏
+
+**呈现与可访问性**：
+
+- 位置沿用舞台右上角标，保留 `data-test="source-loading"` 测试钩子（现有断言零改动），新增 `role="status"` + `aria-live="polite"`
+- 项目首个 `@keyframes spin`：12px 描边旋转圈，沿用角标现有蓝色系（#3b82f6/#93c5fd），spinner 与文案横排药丸
+- 秒数 span 加 `aria-hidden`：屏幕阅读器只播报一次场景文案、慢等待提示出现时再播报一次，不每秒打扰
+- 保持 `pointer-events: none` 与旧画面保留策略：角标不挡画布交互，新纹理落地前画面不破裂
 
 ## 11. 数据流
 
@@ -290,7 +341,9 @@ export function editorSourceUrl(imageId, isRaw, denoise: DenoiseState | null, si
 - `strength=0`：引擎 no-op（`applied=False`、内容等同原图），**实现上端点仍走统一渲染路径重编码并缓存该 no-op 变体**（缓存条目有上界，单图最多 10 个文件，与计划验收口径一致）；最初草图的"302 跳到原始图源 URL、零重编码"未采用——统一路径让 ETag/缓存头/前端图源切换只有一条逻辑，重编码损耗经 q85/q92 可接受且每参数只付一次
 - relNoise 极低：仅 UI 提示，不硬阻断；用户显式开启仍执行
 - NAFNet 未部署：`nafnet_available()=False`，前端不渲染该方式，端点被直接调用返回 409
-- 全尺寸降噪耗时：仅首次且永久缓存；适屏预览始终走 1600 小图保证响应；不做前端超时取消（Image 原生加载可中止）
+- 全尺寸降噪耗时：仅首次且永久缓存；适屏预览始终走 1600 小图保证响应；不做前端超时取消（Image 原生加载可中止）；等待期间由 §10.5 统一角标显示 spinner+计时，超过 8s 追加慢等待文案
+- 状态角标代次：连续操作（拖滑块多次松手、开关快切）以最新 `begin()` 重置 kind 与计时，旧请求完成时因 token 代次不匹配不落地、也不提前 `end()` 别人的角标；只有当前代次的 `finally` 能收口
+- 状态角标卸载：`onUnmounted` 必须 `dispose()` 计时 interval；卸载后在途 fetch 静默结束，不触碰已销毁视图
 - RAW：基于渲染 RGB 降噪；内嵌预览缺失走 demosaic，耗时计入首次渲染并被缓存
 - 缓存目录不可写：复用缩略图既有错误处理，端点 500 + 日志，前端回退原图
 - 页面卸载：无新增 GL 资源（降噪不在前端），沿用现有清理点
@@ -319,6 +372,10 @@ export function editorSourceUrl(imageId, isRaw, denoise: DenoiseState | null, si
 - 强度滑块：0–100 → strength 映射与 5 档吸附；`input` 不发请求、`change` 才发（防抖）
 - `DenoiseState` 纳入 dirty、复位联动；`strength=0` 走原始图源
 - 组件：开关/方式/滑块的渲染与事件；relNoise 提示文案；nafnet 入口按 available 条件渲染
+- 状态显示（§10.5）：
+  - 纯函数 `statusText`：三 kind 文案正确、秒数取整与拼接、8s 阈值前后慢等待提示出现/不出现
+  - `useDenoiseStatus`（fake timers）：tick 后计时递增、`end` 清零并置 inactive、二次 `begin` 重置 kind/计时、`dispose` 清除 interval
+  - 视图规格：三场景（适屏换源/100% 档/导出准备）角标挂载且文案与 kind 对应；非降噪等待与「按住看原图」不挂载；失败降级路径 `finally` 必然清除角标；现有 `data-test="source-loading"` 断言保持绿
 - 现有调整测试套件保持全绿，不调用降噪新 API 时图源与行为同现状
 
 ### 真机冒烟（3060 主机）
@@ -335,6 +392,7 @@ export function editorSourceUrl(imageId, isRaw, denoise: DenoiseState | null, si
 
 1. **后端引擎 + 端点 + 缓存**：`services/denoiser.py`（chroma + relNoise + 强度映射，NAFNet 仅接口与 available）、`ThumbnailGenerator.ensure_denoise`、`[denoise]` 配置、`/denoise` 端点与全套后端测试。此期结束可用 HTTP 直接取降噪 JPEG
 2. **前端编辑器接入**：`DenoiseState` + `editorUrls` 图源切换 + "细节"组控件 + 松手防抖/加载态 + relNoise 提示 + 100% 档与导出链路 + 前端测试
+   - **2b.（fast-follow，2026-12-15 增补）执行状态显示**：§10.5 的 `denoiseStatus.ts` + 统一状态角标（spinner/计时/分场景文案），在 `feat/denoise` 分支追加 commit，不改动后端与端点契约
 3. **（后续期，不在 v1）NAFNet 深度平滑**：迁入原型 tile/OpenVINO/ORT 引擎、异步作业与进度（参照 tagging_jobs 模式）、前端方式入口与作业态 UI、可选模型部署文档
 
 顺序理由：先交付零模型依赖、秒级、六样品验证最优的 chroma 主干并独立产生价值；前端接入后闭环；NAFNet 的异步作业是唯一显著新增复杂度，且证据显示其边际价值有限，故隔离为可选后续期，不拖累主线。
