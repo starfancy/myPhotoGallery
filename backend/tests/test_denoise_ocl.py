@@ -1,4 +1,6 @@
 """OCL 执行器测试：plan 解析纯 monkeypatch；真机执行部分按能力 skip。"""
+import logging
+
 import numpy as np
 import pytest
 from PIL import Image as PILImage
@@ -11,10 +13,20 @@ from myphoto.services.denoise.chroma_ocl import (
 
 
 class _FakeDevice:
+    """模拟 cv2 5.0.0 真实绑定形态：Device 属性全部以方法暴露。"""
+
     def __init__(self, name="Fake GPU", mem=4 * 1024 ** 3):
-        self.name = name
-        self.globalMemSize = mem
-        self.maxMemAllocSize = mem
+        self._name = name
+        self._mem = mem
+
+    def name(self):
+        return self._name
+
+    def globalMemSize(self):
+        return self._mem
+
+    def maxMemAllocSize(self):
+        return self._mem
 
 
 def test_plan_falls_back_to_cpu_when_no_opencl(monkeypatch):
@@ -46,6 +58,27 @@ def test_plan_force_opencl_unavailable_warns_and_falls_back(monkeypatch, caplog)
 def test_plan_illegal_config_falls_back_to_auto(monkeypatch):
     monkeypatch.setattr(chroma_ocl.cv2.ocl, "haveOpenCL", lambda: False)
     assert resolve_chroma_plan("nonsense").backend == "cpu"
+
+
+def test_plan_opencl_logs_real_device_name_and_integer_limit(monkeypatch, caplog):
+    # 真机绑定为方法式属性；日志必须打印真实设备名与整数上限，%d 格式化不得抛错
+    fake = _FakeDevice(name="Fake GPU", mem=4 * 1024 ** 3)
+    monkeypatch.setattr(chroma_ocl.cv2.ocl, "haveOpenCL", lambda: True)
+    monkeypatch.setattr(
+        chroma_ocl.cv2.ocl.Device, "getDefault", classmethod(lambda cls: fake)
+    )
+    caplog.set_level(logging.INFO, logger="myphoto.denoise.ocl")
+
+    plan = resolve_chroma_plan("auto")
+
+    assert plan.backend == "opencl" and plan.reason is None
+    info_records = [r for r in caplog.records if r.levelno == logging.INFO]
+    assert len(info_records) == 1
+    assert all(r.exc_info is None for r in caplog.records)
+    message = info_records[0].getMessage()  # 触发 % 格式化：旧代码此处抛 TypeError
+    assert fake.name() in message
+    assert str(fake.maxMemAllocSize()) in message
+    assert not any(r.levelno >= logging.ERROR for r in caplog.records)
 
 
 @pytest.mark.skipif(

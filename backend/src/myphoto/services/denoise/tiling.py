@@ -33,7 +33,11 @@ def device_alloc_budget() -> int | None:
         import cv2
         if not cv2.ocl.haveOpenCL():
             return None
+        # cv2 5 的 Python 绑定把 Device 属性暴露为方法（如 maxMemAllocSize()），
+        # 取值前先做可调用归一化，兼容旧式属性绑定
         limit = cv2.ocl.Device.getDefault().maxMemAllocSize
+        if callable(limit):
+            limit = limit()
         if not isinstance(limit, int) or limit <= 0:
             return None
         return int(limit * OCL_ALLOC_SAFETY)

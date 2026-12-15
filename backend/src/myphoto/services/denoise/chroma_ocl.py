@@ -58,7 +58,15 @@ def resolve_chroma_plan(config_value: str) -> ChromaPlan:
         return ChromaPlan("cpu", "无可用 OpenCL 设备")
     try:
         dev = cv2.ocl.Device.getDefault()
-        log.info("chroma OpenCL 设备：%s（maxMemAllocSize=%d）", dev.name, dev.maxMemAllocSize)
+        # cv2 5 的 Python 绑定把 Device 属性暴露为方法（name()/maxMemAllocSize()），
+        # 日志取值前先做可调用归一化，兼容旧式属性绑定
+        name = dev.name
+        if callable(name):
+            name = name()
+        limit = dev.maxMemAllocSize
+        if callable(limit):
+            limit = limit()
+        log.info("chroma OpenCL 设备：%s（maxMemAllocSize=%d）", name, limit)
     except Exception as exc:
         return ChromaPlan("cpu", f"OpenCL 设备查询失败：{exc}")
     return ChromaPlan("opencl", None)

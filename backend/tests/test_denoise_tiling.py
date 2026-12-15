@@ -1,9 +1,12 @@
 """tiling 纯函数单测：公式锚点来自 2026-12-15 Iris Xe 实测扫点。"""
+import cv2
 import numpy as np
 import pytest
 
 from myphoto.services.denoise.tiling import (
+    OCL_ALLOC_SAFETY,
     OCL_FALLBACK_BUDGET,
+    device_alloc_budget,
     hann_2d,
     merge_strips,
     plan_vertical_strips,
@@ -11,6 +14,20 @@ from myphoto.services.denoise.tiling import (
 )
 
 GIB = 1024 ** 3
+
+
+class _MethodStyleDevice:
+    """模拟 cv2 5.0.0 真实绑定形态：Device 属性全部以方法暴露。"""
+
+    def __init__(self, name="Fake GPU", limit=4 * 1024 ** 3):
+        self._name = name
+        self._limit = limit
+
+    def name(self):
+        return self._name
+
+    def maxMemAllocSize(self):
+        return self._limit
 
 
 def test_scratch_budget_matches_verified_sweep_points():
@@ -81,3 +98,29 @@ def test_merge_strips_reconstructs_canvas_and_covers_full_width():
 
 def test_fallback_budget_constant_is_1p5_gib():
     assert OCL_FALLBACK_BUDGET == int(1.5 * GIB)
+
+
+def test_device_alloc_budget_reads_method_style_device(monkeypatch):
+    # cv2 5 绑定中 maxMemAllocSize 是方法；预算须取真实上限 × 安全系数而非兜底
+    fake_limit = 4294959104
+    monkeypatch.setattr(cv2.ocl, "haveOpenCL", lambda: True)
+    monkeypatch.setattr(
+        cv2.ocl.Device,
+        "getDefault",
+        classmethod(lambda cls: _MethodStyleDevice(limit=fake_limit)),
+    )
+    assert device_alloc_budget() == int(fake_limit * OCL_ALLOC_SAFETY)
+
+
+def test_device_alloc_budget_none_without_opencl(monkeypatch):
+    monkeypatch.setattr(cv2.ocl, "haveOpenCL", lambda: False)
+    assert device_alloc_budget() is None
+
+
+def test_device_alloc_budget_none_when_query_raises(monkeypatch):
+    def _raise(cls):
+        raise RuntimeError("device query failed")
+
+    monkeypatch.setattr(cv2.ocl, "haveOpenCL", lambda: True)
+    monkeypatch.setattr(cv2.ocl.Device, "getDefault", classmethod(_raise))
+    assert device_alloc_budget() is None
