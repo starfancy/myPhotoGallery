@@ -1947,5 +1947,118 @@ describe("FilterPreviewView", () => {
         vi.unstubAllGlobals()
       }
     })
+
+    it("full-tier：降噪开启切 100% 档挂全尺寸角标，完成后收口", async () => {
+      vi.useFakeTimers()
+      try {
+        const imageUrls: string[] = []
+        recordingImage(imageUrls)
+        stubUrl()
+        vi.stubGlobal("fetch", lutsAwareFetch())
+        const w = mount(FilterPreviewView)
+        await flushPromises()
+        const panel = await openAdjustPanel(w)
+        panel.vm.$emit("update:denoise", { ...DENOISE_ON })
+        await flushPromises()
+
+        const deferred = deferredDenoiseFetch()
+        vi.stubGlobal("fetch", deferred.fetchFn)
+        await w.get('[data-test="preview-tier"]').trigger("click")
+        await flushPromises()
+
+        const badge = w.get('[data-test="source-loading"]')
+        expect(badge.text()).toContain("全尺寸降噪生成中")
+        deferred.release()
+        await flushPromises()
+        expect(w.find('[data-test="source-loading"]').exists()).toBe(false)
+      } finally {
+        vi.useRealTimers()
+        vi.unstubAllGlobals()
+      }
+    })
+
+    it("export-prep：适屏档降噪导出挂导出准备角标，finally 收口", async () => {
+      vi.useFakeTimers()
+      try {
+        const imageUrls: string[] = []
+        recordingImage(imageUrls)
+        stubUrl()
+        stubBlobArrayBuffer()
+        vi.stubGlobal("fetch", lutsAwareFetch())
+        const w = mount(FilterPreviewView)
+        await flushPromises()
+        const panel = await openAdjustPanel(w)
+        panel.vm.$emit("update:denoise", { ...DENOISE_ON })
+        await flushPromises()
+
+        const deferred = deferredDenoiseFetch()
+        vi.stubGlobal("fetch", deferred.fetchFn)
+        const dl = w.findAll("button").find((b) => b.text().includes("原尺寸"))!
+        await dl.trigger("click")
+        await flushPromises()
+
+        const badge = w.get('[data-test="source-loading"]')
+        expect(badge.text()).toContain("导出准备：全尺寸降噪生成中")
+        deferred.release()
+        await flushPromises()
+        // 释放后还要走 EXIF 回注（/api/image/1）与导出帧，再 flush 一轮确保 finally 收口
+        await flushPromises()
+        expect(w.find('[data-test="source-loading"]').exists()).toBe(false)
+      } finally {
+        vi.useRealTimers()
+        vi.unstubAllGlobals()
+      }
+    })
+
+    it("非降噪等待不挂角标：普通 100% 切换与按住看原图恢复均无 source-loading", async () => {
+      const imageUrls: string[] = []
+      recordingImage(imageUrls)
+      stubUrl()
+      const fetchFn = lutsAwareFetch()
+      vi.stubGlobal("fetch", fetchFn)
+      const w = mount(FilterPreviewView)
+      await flushPromises()
+
+      await w.get('[data-test="preview-tier"]').trigger("click")
+      await flushPromises()
+      expect(w.find('[data-test="source-loading"]').exists()).toBe(false)
+
+      const holdBtn = w.findAll("button").find((b) => b.text().includes("按住看原图"))!
+      await holdBtn.trigger("pointerdown")
+      await flushPromises()
+      await holdBtn.trigger("pointerup")
+      await flushPromises()
+      expect(w.find('[data-test="source-loading"]').exists()).toBe(false)
+      vi.unstubAllGlobals()
+    })
+
+    it("降噪失败降级后角标必然收口，不停留在加载态", async () => {
+      const imageUrls: string[] = []
+      recordingImage(imageUrls)
+      stubUrl()
+      const fetchFn = customImageFetch((url) =>
+        String(url).includes("/denoise")
+          ? {
+              ok: false,
+              status: 500,
+              headers: { get: () => null },
+              arrayBuffer: async () => new ArrayBuffer(0),
+            }
+          : okImageResponse(null),
+      )
+      vi.stubGlobal("fetch", fetchFn)
+      const alertSpy = vi.spyOn(window, "alert").mockImplementation(() => {})
+      const w = mount(FilterPreviewView)
+      await flushPromises()
+      const panel = await openAdjustPanel(w)
+
+      panel.vm.$emit("update:denoise", { ...DENOISE_ON })
+      await flushPromises()
+
+      expect(alertSpy).toHaveBeenCalledWith("降噪图片加载失败，已恢复原图")
+      expect(w.find('[data-test="source-loading"]').exists()).toBe(false)
+      alertSpy.mockRestore()
+      vi.unstubAllGlobals()
+    })
   })
 })

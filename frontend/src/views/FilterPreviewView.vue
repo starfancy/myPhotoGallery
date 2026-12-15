@@ -593,6 +593,8 @@ async function switchToFull(): Promise<void> {
   if (!renderer || tierLoading.value || downloadingOriginal.value || previewTier.value === "full") return
   if (imageId === null) return
   tierLoading.value = true
+  // 仅降噪激活时挂角标；普通 100% 切换静默，按钮“加载中...”作次级信号
+  const waitToken = isDenoiseActive(denoise.value) ? beginDenoiseWait("full-tier") : null
   try {
     // fetch 字节 → object URL 解码：同时保留字节供全尺寸导出复用，不重复请求。
     // 降噪开启时 URL 收口到 denoise full 端点，关闭时与历史 fullSizeImageUrl 逐字相等
@@ -635,6 +637,7 @@ async function switchToFull(): Promise<void> {
     console.warn(err)
   } finally {
     tierLoading.value = false
+    if (waitToken !== null) endDenoiseWait(waitToken)
   }
 }
 
@@ -1140,6 +1143,8 @@ async function onDownloadOriginal() {
   // HEIC/AVIF 等浏览器不可解码、RAW 之外又无后端兜底的格式：直接不处理
   if (!supportsFullSizeExport(name.value, isRaw)) return
   downloadingOriginal.value = true
+  // 仅降噪激活时挂角标；普通导出静默，按钮“处理中...”作次级信号
+  const waitToken = isDenoiseActive(denoise.value) ? beginDenoiseWait("export-prep") : null
   try {
     // R5：降噪开启时纹理源是 denoise full 端点（重编码 JPEG 不带 EXIF）；
     // 关闭时 editorSourceUrl 与 fullSizeImageUrl 逐字相等，链路保持原样
@@ -1213,6 +1218,7 @@ async function onDownloadOriginal() {
       fitCanvas()
     }
     downloadingOriginal.value = false
+    if (waitToken !== null) endDenoiseWait(waitToken)
     // 在途被守卫拦下的降噪状态变更：先清标志防重入，再按最新 composable 状态补刷一次图源。
     // 卸载后不补刷——与上方恢复块同一 cancelled/renderer 守卫，不碰已释放的渲染器。
     if (sourceRefreshPending) {
