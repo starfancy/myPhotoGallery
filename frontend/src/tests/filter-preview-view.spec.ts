@@ -2039,6 +2039,204 @@ describe("FilterPreviewView", () => {
       },
     )
 
+    it("100% 档旧 nafnet full 响应在策略切换后不确认、不落地、不改档位", async () => {
+      const imageUrls: string[] = []
+      recordingImage(imageUrls)
+      stubUrl()
+      const baseFetch = capsAwareFetch(DENOISE_CAPS)
+      let blockNextFull = false
+      let fullRequestStarted = false
+      let releaseFull!: (response: unknown) => void
+      const pendingFullResponse = new Promise<unknown>((resolve) => {
+        releaseFull = resolve
+      })
+      const fetchFn = vi.fn(async (url: string) => {
+        const value = String(url)
+        if (
+          blockNextFull &&
+          value.includes("/denoise") &&
+          value.includes("strategy=nafnet") &&
+          value.includes("size=full")
+        ) {
+          blockNextFull = false
+          fullRequestStarted = true
+          return pendingFullResponse
+        }
+        return baseFetch(url)
+      })
+      vi.stubGlobal("fetch", fetchFn)
+      const alertSpy = vi.spyOn(window, "alert").mockImplementation(() => {})
+      const confirmSpy = vi.spyOn(window, "confirm").mockImplementation(() => true)
+      let w: ReturnType<typeof mount> | undefined
+      try {
+        w = mount(FilterPreviewView)
+        await flushPromises()
+        const r = instances()[0]
+        const panel = await openAdjustPanel(w)
+        panel.vm.$emit("update:denoise", { ...DENOISE_ON })
+        await flushPromises()
+        panel.vm.$emit("update:denoise", {
+          enabled: true,
+          strategy: "nafnet",
+          strength: 0.5,
+        })
+        await flushPromises()
+
+        blockNextFull = true
+        const tierBtn = w.get('[data-test="preview-tier"]')
+        await tierBtn.trigger("click")
+        await flushPromises()
+        expect(fullRequestStarted).toBe(true)
+
+        // 旧 full 仍挂起时切到 chroma：reload 递增 token，并完成 fit 重载。
+        panel.vm.$emit("update:denoise", {
+          enabled: true,
+          strategy: "chroma",
+          strength: 0.5,
+        })
+        await flushPromises()
+        await flushPromises()
+        expect(panel.props("denoise").strategy).toBe("chroma")
+        const setImageAfterNewer = r.setImage.mock.calls.length
+        expect(setImageAfterNewer).toBeGreaterThan(0)
+        const urlsAfterNewer = imageFetchUrls(fetchFn)
+
+        releaseFull(okImageResponse(null))
+        await flushPromises()
+        await flushPromises()
+        await flushPromises()
+
+        expect(confirmSpy).not.toHaveBeenCalled()
+        expect(alertSpy).not.toHaveBeenCalledWith("全尺寸图片加载失败")
+        expect(r.setImage).toHaveBeenCalledTimes(setImageAfterNewer)
+        expect(imageFetchUrls(fetchFn)).toEqual(urlsAfterNewer)
+        // previewTier 仍为 fit 时按钮显示“100%”；旧响应不得把它切到 full（“适屏”）。
+        expect(w.get('[data-test="preview-tier"]').text()).toContain("100%")
+      } finally {
+        w?.unmount()
+        confirmSpy.mockRestore()
+        alertSpy.mockRestore()
+        vi.unstubAllGlobals()
+      }
+    })
+
+    it.each(["success", "nafnet-409"] as const)(
+      "导出编码期间在途 reload（%s）不换纹理，结束后仅补刷一次最新 nafnet",
+      async (outcome) => {
+        const imageUrls: string[] = []
+        recordingImage(imageUrls)
+        stubUrl()
+        stubBlobArrayBuffer()
+        const baseFetch = capsAwareFetch(DENOISE_CAPS)
+        let blockNextFit = false
+        let reloadStarted = false
+        let releaseReload!: (response: unknown) => void
+        const pendingReloadResponse = new Promise<unknown>((resolve) => {
+          releaseReload = resolve
+        })
+        const fetchFn = vi.fn(async (url: string) => {
+          const value = String(url)
+          if (
+            blockNextFit &&
+            value.includes("/denoise") &&
+            value.includes("strategy=nafnet") &&
+            value.includes("size=1600")
+          ) {
+            blockNextFit = false
+            reloadStarted = true
+            return pendingReloadResponse
+          }
+          return baseFetch(url)
+        })
+        vi.stubGlobal("fetch", fetchFn)
+        const alertSpy = vi.spyOn(window, "alert").mockImplementation(() => {})
+        const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+        const resolveExport: Array<(blob: Blob) => void> = []
+        let exportResolved = false
+        let w: ReturnType<typeof mount> | undefined
+        try {
+          w = mount(FilterPreviewView)
+          await flushPromises()
+          const r = instances()[0]
+          const panel = await openAdjustPanel(w)
+          panel.vm.$emit("update:denoise", { ...DENOISE_ON })
+          await flushPromises()
+          panel.vm.$emit("update:denoise", {
+            enabled: true,
+            strategy: "nafnet",
+            strength: 0.5,
+          })
+          await flushPromises()
+
+          // reload 必须先于导出启动，才能覆盖“入口检查后、await 期间进入导出”的窗口。
+          blockNextFit = true
+          panel.vm.$emit("denoise-strength-commit")
+          await flushPromises()
+          expect(reloadStarted).toBe(true)
+
+          r.exportJpeg.mockImplementationOnce(
+            () =>
+              new Promise<Blob>((resolve) => {
+                resolveExport.push((blob: Blob) => {
+                  exportResolved = true
+                  resolve(blob)
+                })
+              }),
+          )
+          const dl = w.findAll("button").find((b) => b.text().includes("原尺寸"))!
+          await dl.trigger("click")
+          await flushPromises()
+          await flushPromises()
+          expect(r.exportJpeg).toHaveBeenCalledTimes(1)
+          const setImageWhileExporting = r.setImage.mock.calls.length
+
+          releaseReload(outcome === "nafnet-409"
+            ? {
+                ok: false,
+                status: 409,
+                headers: { get: () => null },
+                json: async () => ({ error: { code: "strategy_unavailable", message: "x" } }),
+              }
+            : okImageResponse(null))
+          await flushPromises()
+          await flushPromises()
+          await flushPromises()
+
+          // 成功与 409 都必须安静等待导出，不得在编码窗口换纹理/降级策略。
+          expect(alertSpy).not.toHaveBeenCalled()
+          expect(warnSpy).not.toHaveBeenCalled()
+          expect(panel.props("denoise").strategy).toBe("nafnet")
+          expect(panel.props("denoise").enabled).toBe(true)
+          expect(r.setImage).toHaveBeenCalledTimes(setImageWhileExporting)
+          const urlsBeforeExportFinish = imageFetchUrls(fetchFn)
+
+          resolveExport[0](new Blob(["x"], { type: "image/jpeg" }))
+          await flushPromises()
+          await flushPromises()
+          await new Promise((resolve) => setTimeout(resolve, 0))
+          await flushPromises()
+          await flushPromises()
+
+          const postExportUrls = imageFetchUrls(fetchFn).slice(urlsBeforeExportFinish.length)
+          expect(postExportUrls).toHaveLength(1)
+          expect(postExportUrls[0]).toContain("strategy=nafnet")
+          expect(postExportUrls[0]).toContain("size=1600")
+          expect(alertSpy).not.toHaveBeenCalled()
+          expect(panel.props("denoise").strategy).toBe("nafnet")
+          expect(panel.props("denoise").enabled).toBe(true)
+        } finally {
+          if (resolveExport.length > 0 && !exportResolved) {
+            resolveExport[0](new Blob(["x"], { type: "image/jpeg" }))
+          }
+          w?.unmount()
+          await flushPromises()
+          warnSpy.mockRestore()
+          alertSpy.mockRestore()
+          vi.unstubAllGlobals()
+        }
+      },
+    )
+
     it("R4 100% 档按住看原图：临时换 fullSizeImageUrl 非降噪源，松开恢复 denoise full", async () => {
       const imageUrls: string[] = []
       recordingImage(imageUrls)

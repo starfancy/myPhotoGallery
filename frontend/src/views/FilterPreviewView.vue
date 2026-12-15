@@ -598,6 +598,7 @@ async function switchToFull(): Promise<void> {
   // 挂起的 toBlob 可能静默快照到空白/错误分辨率的帧
   if (!renderer || tierLoading.value || downloadingOriginal.value || previewTier.value === "full") return
   if (imageId === null) return
+  const loadToken = sourceLoadToken
   tierLoading.value = true
   // 仅降噪激活时挂角标；普通 100% 切换静默，按钮“加载中...”作次级信号
   const waitToken = isDenoiseActive(denoise.value) ? beginDenoiseWait("full-tier") : null
@@ -607,11 +608,11 @@ async function switchToFull(): Promise<void> {
     const res = await fetch(
       editorSourceUrl({ imageId, isRaw, denoise: denoise.value, size: "full", thumb1600Url }),
     )
-    if (cancelled) return
+    if (cancelled || loadToken !== sourceLoadToken || downloadingOriginal.value) return
     if (!res.ok) throw new Error(`fetch failed: ${res.status}`)
     noteRelNoiseHeader(res)
     const bytes = await res.arrayBuffer()
-    if (cancelled) return
+    if (cancelled || loadToken !== sourceLoadToken || downloadingOriginal.value) return
     const objectUrl = URL.createObjectURL(new Blob([bytes]))
     let img: HTMLImageElement
     try {
@@ -619,7 +620,7 @@ async function switchToFull(): Promise<void> {
     } finally {
       URL.revokeObjectURL(objectUrl)
     }
-    if (cancelled) return
+    if (cancelled || loadToken !== sourceLoadToken || downloadingOriginal.value) return
     if (
       img.width * img.height > MP_GUARD &&
       !window.confirm(
@@ -638,8 +639,9 @@ async function switchToFull(): Promise<void> {
     panX.value = 0
     panY.value = 0
   } catch (err) {
-    // 卸载后挂起回调落到 catch（渲染器已置空）：不再弹伪造的失败提示
-    if (!cancelled) window.alert("全尺寸图片加载失败")
+    // 卸载、被更新图源代次取代或导出开始：旧 full 加载静默失效，不弹失败提示
+    if (cancelled || loadToken !== sourceLoadToken || downloadingOriginal.value) return
+    window.alert("全尺寸图片加载失败")
     console.warn(err)
   } finally {
     tierLoading.value = false
@@ -764,6 +766,10 @@ async function applySources(token: number): Promise<void> {
     ? (await fetchSourceImage(sourceUrl("1600"))).img
     : await loadImage(thumb1600Url)
   if (cancelled || token !== sourceLoadToken || !renderer) return
+  if (downloadingOriginal.value) {
+    sourceRefreshPending = true
+    return
+  }
   lastImg = fitImg
   if (previewTier.value === "fit") {
     renderer.setImage(fitImg)
@@ -774,6 +780,10 @@ async function applySources(token: number): Promise<void> {
   if (previewTier.value === "full") {
     const { img, bytes } = await fetchSourceImage(sourceUrl("full"))
     if (cancelled || token !== sourceLoadToken || !renderer) return
+    if (downloadingOriginal.value) {
+      sourceRefreshPending = true
+      return
+    }
     fullSizeImg.value = img
     fullSizeBytes.value = bytes
     renderer.setImage(img)
@@ -791,6 +801,8 @@ async function reloadSourceImage(): Promise<void> {
   // 但 composable 状态已经落地，记账待 finally 复位 downloadingOriginal 后补刷，
   // 否则预览纹理与降噪状态分歧（fit 恢复与 switchToFit 复用的都是 stale lastImg，不会自愈）。
   if (downloadingOriginal.value) {
+    // 让导出前已在途的旧代次立即失效；本次不启动第二个加载，finally 后按最新状态补刷
+    ++sourceLoadToken
     sourceRefreshPending = true
     return
   }
@@ -803,6 +815,11 @@ async function reloadSourceImage(): Promise<void> {
   } catch (err) {
     // 卸载或已被更新代次取代：不弹假 alert、不改状态
     if (cancelled || token !== sourceLoadToken) return
+    if (downloadingOriginal.value) {
+      // 导出在途：包括 nafnet 409 在内都不 alert/降级；导出 finally 后按最新状态补刷
+      sourceRefreshPending = true
+      return
+    }
     let failure = err
     if (isNafnetUnavailableError(err)) {
       // 能力竞态（部署变化/模型缺失）：保持开启与强度，仅降级策略并在同一代次重试。
