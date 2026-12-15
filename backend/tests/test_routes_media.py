@@ -449,7 +449,7 @@ def test_render_unauthorized_viewer_gets_404_even_for_non_raw(client_two_galleri
 def _patch_denoiser(monkeypatch, applied=True, rel_noise=0.12):
     """monkeypatch Denoiser.denoise 类方法：app.state 上的实例随之生效，
     每次调用返回一张全新的合成 PIL 图与固定 rel_noise。"""
-    from myphoto.services import denoiser as mod
+    from myphoto.services.denoise import facade as mod
     from myphoto.services.denoiser import DenoiseResult
 
     def _fake_denoise(self, source, is_raw, req):

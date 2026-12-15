@@ -111,7 +111,7 @@ def test_denoiser_chroma_always_available_nafnet_gated_by_file(tmp_path):
 
 
 def test_denoiser_denoise_chroma_preview_and_full(tmp_path, monkeypatch):
-    from myphoto.services import denoiser as mod
+    from myphoto.services.denoise import facade as mod
 
     # 用合成 PIL 图替换真实解码，避免依赖磁盘样品
     fake = PILImage.new("RGB", (2000, 1200), (100, 100, 100))
