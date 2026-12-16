@@ -242,10 +242,190 @@ Caddy 在各发行版上有官方安装包，安装后通常自带 systemd servi
 
 ## 图像降噪后端与 NAFNet 模型（可选）
 
-编辑器的 `chroma` 降噪无需模型，默认使用 OpenCL、失败自动回退 CPU；
-第二种策略 `nafnet` 需要单独部署约 117 MB 的 ONNX 权重。模型路径、
-官方权重导出步骤、`[denoise]` 配置、三栈选择规则（ORT-CUDA /
-OpenVINO GPU/CPU）、四段缓存命名与故障排查见
+### 1. 功能与请求形态
+
+编辑器「调整 → AI 降噪」提供两种策略：
+
+- **`chroma`（默认，推荐）**：色度分离 NL-means，无需模型。亮度通道
+  轻度降噪、色度通道强力降噪，适合高 ISO 夜景和彩色噪点。
+- **`nafnet`（可选）**：NAFNet-width32 SIDD 深度平滑，需要约 117 MB 的
+  ONNX 权重；更偏整体平滑，可能损失细纹理，推理也明显更慢。
+
+降噪只用于**图库模式**，在服务端解码后的 RGB 图像上执行；RAW 优先使用
+内嵌 JPEG 预览，不是 Bayer 域降噪。本地图片模式（`local=1`）不上传，
+因此不显示降噪区块。结果不回写原图，也不进入前端调色参数。
+
+强度量化为 `0 / 0.25 / 0.5 / 0.75 / 1` 五档，默认关闭、开启后为 0.5。
+`size=1600` 必要时先把长边缩至 1600px 再降噪（JPEG q85），`size=full`
+处理原尺寸（JPEG q92）。降噪缓存本身不带 EXIF，导出时由原有导出流程从
+原图重新注入。前端松手提交强度，切换策略或重新开启会立即换源；100%
+查看和导出会按需请求 full 版本。
+
+相关接口均要求登录并校验图库权限：
+
+```text
+GET /api/denoise/capabilities
+GET /api/image/{image_id}/denoise?strategy=chroma&strength=0.5&size=1600
+```
+
+`size` 仅接受 `1600` 或 `full`。新渲染响应中的 `X-Denoise-Backend` 是
+实际产出后端（`opencl`、`cpu`、`openvino` 或 `ort-cuda`），可用于确认
+加速是否生效；`X-Rel-Noise` 仅在新渲染时返回，缓存命中时省略。
+
+### 2. 配置
+
+在项目根 `config.toml` 中配置（首次生成的模板已有 `[denoise]` 段头，
+具体键为注释状态）：
+
+```toml
+[denoise]
+enabled = true
+# 低噪声提示阈值；当前前端固定使用默认 0.01，修改此值不会改变页面提示
+# relnoise_hint_threshold = 0.01
+chroma_device = "auto"   # auto | opencl | cpu
+nafnet_device = "auto"   # auto | cpu | cuda
+```
+
+- `enabled = false`：前端隐藏入口，降噪接口返回 409；其他编辑功能不受
+  影响。
+- 非法设备值记录 warning 并回退 `auto`；配置在服务启动时读取，修改后
+  重启服务。
+- NAFNet 模型目录复用 `[tagging].models_dir`（默认 `backend/models/`，
+  相对 `config.toml` 所在目录解析）。即使 `[tagging] enabled = false`，
+  只要 NAFNet 文件就位，降噪仍可使用。
+- 服务账号必须对 `<data_dir>/.cache/` 可写；OpenVINO 还需能在系统临时
+  目录创建 `myphoto-ov-cache/`（通常默认即可）。
+
+### 3. chroma：OpenCL 与 CPU
+
+`chroma` 随 `opencv-python`、NumPy、Pillow 等常规依赖安装，不需要额外
+模型。`auto` 检测到可用 OpenCL 设备时使用 OpenCV UMat/T-API 路径；否则
+使用 CPU。执行过程中发生 OpenCL 异常时，整图自动回退 CPU 重试，不会把
+半条 OpenCL 结果和另一条 CPU 结果混在同一张图里。
+
+大图会按设备 `CL_DEVICE_MAX_MEM_ALLOC_SIZE × 0.9` 和 NL-means scratch
+预算逐段判断；超过单 buffer 上限时沿宽度切成竖条，相邻条 overlap 64px，
+在线性 ramp 权重下融合。设备属性读取失败时使用 1.5 GiB 保守预算。
+排查驱动问题或希望固定 CPU 时设置：
+
+```toml
+[denoise]
+chroma_device = "cpu"
+```
+
+要获得已验证的 OpenCL NL-means 加速，建议使用 **OpenCV 5.x 官方 wheel**
+（本机验证版本为 5.0.0）；OpenCV 4.x 不保证包含同一套 OpenCL NL-means
+内核。OpenCL 静默回退 CPU 时像素仍正确，只是没有加速，可通过响应头
+`X-Denoise-Backend` 与日志辨认。
+
+### 4. NAFNet：模型准备与部署
+
+模型文件不随 git 分发。目标服务器上的最终路径必须是：
+
+```text
+<[tagging].models_dir>/denoise/nafnet-sidd-w32.onnx
+# 默认：backend/models/denoise/nafnet-sidd-w32.onnx（约 117 MB）
+```
+
+准备步骤：
+
+1. 在另一台准备机上打开 [NAFNet 官方仓库](https://github.com/megvii-research/NAFNet)，
+   从 README 的 Pre-trained Models 表下载 **Denoising / SIDD /
+   NAFNet-width32** 权重，保存为
+   `backend/models/denoise/NAFNet-SIDD-width32.pth`。不要使用 GoPro
+   去模糊权重。
+2. 准备机需一次性安装 `torch`、`onnx`、`onnxruntime`，然后在仓库根执行：
+
+   ```bash
+   python scripts/export_denoise_onnx.py
+   ```
+
+   导出脚本会从 checkpoint 反推并严格核对网络结构，生成上述 ONNX，
+   还会比较 PyTorch 与 ORT CPU 输出。
+3. 只把 ONNX 拷到服务器即可；`.pth` 和 PyTorch 均不需要。推理使用的
+   `openvino` 与 `onnxruntime` 已在 `pyproject.toml` 中声明。
+4. 重启服务并重新打开编辑器。模型缺失时 `/api/denoise/capabilities`
+   不返回 `nafnet` 策略项，前端隐藏「深度平滑」；文件存在但后端计划或
+   初始化失败时，能力清单会给出不可用原因。
+
+后端选择：
+
+| `nafnet_device` | 实际行为 |
+| --- | --- |
+| `auto`（默认） | 有 CUDA Execution Provider 时选 `ort-cuda`；否则探测 OpenVINO GPU（Intel GPU 使用 FP16），再否则 OpenVINO CPU。 |
+| `cpu` | 固定 OpenVINO CPU，不再探测 ORT/CUDA 或 OpenVINO GPU。 |
+| `cuda` | 强制 ORT-CUDA；环境没有 CUDA EP，或会话创建后实际 providers 不含 CUDA 时返回 409，不静默按 CPU 成功处理。 |
+
+注意：NAFNet **没有 OpenVINO → ORT-CPU 的自动回退链**。OpenVINO 初始化、
+形状编译或推理失败时，本次请求失败；前端会自动切回 `chroma` 并保持降噪
+开启。需要纯 CPU 时显式使用 `nafnet_device = "cpu"`。
+
+NVIDIA CUDA 加速的 `onnxruntime-gpu` 互斥安装、CUDA Toolkit / cuDNN 版本
+与 DLL 预加载步骤见下文[智能标签 CUDA 章节](#2-cuda-加速nvidia-显卡可选)，
+两套功能共用同一 ORT 运行环境。升级 ORT 或显卡驱动后，用实际降噪响应的
+`X-Denoise-Backend: ort-cuda` 确认。
+
+OpenVINO 按输入形状缓存 compiled model，但每次推理新建 infer request，
+可安全处理并发请求。首次遇到新 tile 形状需要编译；编译缓存在：
+
+```text
+Windows: %TEMP%\myphoto-ov-cache
+Linux:   $TMPDIR/myphoto-ov-cache 或 /tmp/myphoto-ov-cache
+```
+
+删除该目录不会影响模型或图库，只会在下次请求时重新编译。
+
+### 5. 性能参考
+
+以下为 2026-12 在 i5-11320H + Iris Xe 上的实测量级，不是所有图片的
+保证值；首次请求还包含模型加载 / 编译：
+
+| 任务 | 参考耗时 |
+| --- | ---: |
+| chroma 1600 档，OpenCL 暖缓存 | 约 0.7–1.0 s |
+| chroma 1600 档，CPU | 约 3.5 s |
+| chroma 20MP 全尺寸，CPU | 约 32 s |
+| NAFNet 1600 档，OpenVINO GPU FP16 | 约 10 s（12 tiles） |
+| NAFNet 20MP 全尺寸，OpenVINO GPU FP16 | 约 70 s |
+| NAFNet 20MP 全尺寸，OpenVINO CPU | 约 143 s |
+
+NAFNet 全尺寸是同步按需请求，首次等待较长；结果落盘后再次访问直接命中
+缓存。CUDA 收益需在目标 NVIDIA 主机实测。
+
+### 6. 缓存、升级与故障排查
+
+缓存文件位于：
+
+```text
+<data_dir>/.cache/thumbnails/<sha1前2位>/<sha1>/denoise/
+  {strategy}-{backend}-{size}-{strength}.jpg
+
+例：nafnet-openvino-1600-s025.jpg
+    chroma-opencl-full-s050.jpg
+    chroma-cpu-1600-s050.jpg
+```
+
+- 缓存键包含图片 sha1、策略、**实际后端**、尺寸与量化强度；ETag 同样
+  包含这些维度，响应为一年 immutable 缓存。
+- chroma 计划为 `opencl` 时，如果同参数 `cpu` 成品已存在，会直接复用
+  CPU 同族文件；此后即使 GPU 恢复也不会自动重渲染升级，需清理缓存。
+- 缓存没有模型版本或算法版本字段。**替换 NAFNet ONNX、修改推理/融合
+  算法后，旧 JPEG 仍会命中**；请通过管理后台清理缩略图缓存，或在停服
+  后删除对应图片的 `denoise/` 目录，再重新生成。
+- 缓存可完全重建，备份时无需包含 `.cache/`；清理缩略图缓存也会删除
+  已生成的降噪变体，不影响原图、数据库或 LUT。
+
+常见问题：
+
+| 现象 | 处理 |
+| --- | --- |
+| 没有「AI 降噪」区块 | 确认不是 `local=1` 本地模式；检查 `[denoise] enabled`、图库权限与 `/api/denoise/capabilities`。 |
+| 没有「深度平滑」选项 | 检查 ONNX 是否位于 `<models_dir>/denoise/nafnet-sidd-w32.onnx`；模型存在但不可用时查看 capabilities 的 reason 与服务日志。 |
+| NAFNet 返回 409 | 多为强制 CUDA 不可用、CUDA/cuDNN 缺失、实际 EP 不符，或 OpenVINO 初始化/形状编译失败。按日志处理；前端会自动切回 chroma。 |
+| chroma 一直走 CPU / 大图很慢 | 检查 OpenCL 设备、OpenCV 版本与 `maxMemAllocSize`；大图会触发竖条分块，CPU 全尺寸本身较慢。 |
+| 更换模型后画面仍是旧结果 | 旧降噪缓存命中，按上文清理对应缓存。 |
+
+更细的模型导出与历史原型说明另见
 [降噪执行后端部署说明](denoise-nafnet-deployment.md)。
 
 ---

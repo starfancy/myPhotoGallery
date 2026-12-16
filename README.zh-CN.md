@@ -30,6 +30,10 @@
   或原分辨率 JPEG 并自动回注 EXIF；本地图片（`local=1`）无需上传即可在浏览器
   内完成整套处理。LUT 文件放在 `<data_dir>/luts/<分组>/` 下；admin 在
   `/admin/luts` 页面按分组勾选启用、改名、排序，支持整组全选。
+- 编辑器内置服务端图像降噪：默认的 `chroma` 色度分离无需模型，OpenCL
+  加速失败时自动回退 CPU；部署可选 NAFNet 后可切换“深度平滑”。提供五档
+  强度、1600px 适屏与原尺寸输出，结果按参数永久缓存，且不修改原照片。
+  本地图片模式（`local=1`）不上传图片，因此不提供该服务端降噪。
 - 文件名 / 文件夹名搜索，范围限定在单个图库 root 内（可锚定某个子目录
   子树）。
 - 多图批量打包 ZIP 下载：流式输出、支持 zip64 大文件，服务端限制单次
@@ -139,6 +143,10 @@ myphoto --config /path/to/config.toml list
 | `[tagging] scan_on_import` | `true` | 布尔值 | 服务端后台扫描器对新增 / 变化图片同步打标；未变化文件不会进入模型。`enabled = false` 或模型缺失时无效。 |
 | `[tagging] models_dir` | `"backend/models"` | 目录路径 | 打标模型所在目录；相对路径相对于 `config.toml` 所在目录解析。见[智能标签（可选）](#智能标签可选)。 |
 | `[tagging] device` | `"auto"` | `auto` / `cpu` / `cuda` | 推理后端选择。`auto` 在安装了 onnxruntime-gpu 时走 ORT CUDA，否则走 OpenVINO 计划；显式写 `cuda` 但环境不具备时打标禁用并明确报错，不静默回退。 |
+| `[denoise] enabled` | `true` | 布尔值 | 编辑器降噪总开关。`false` 时隐藏入口，直接请求降噪端点返回 409；不影响其他编辑功能。 |
+| `[denoise] relnoise_hint_threshold` | `0.01` | 数值 | 低噪声提示阈值；非法类型回退 `0.01`。当前前端固定使用默认值 `0.01`，修改此配置不会改变页面提示。 |
+| `[denoise] nafnet_device` | `"auto"` | `auto` / `cpu` / `cuda` | NAFNet 执行计划：`auto` 依次探测 ORT-CUDA、OpenVINO GPU、OpenVINO CPU；`cpu` 固定 OpenVINO CPU；`cuda` 强制 ORT-CUDA，不可用时请求返回 409。非法值回退 `auto`。 |
+| `[denoise] chroma_device` | `"auto"` | `auto` / `opencl` / `cpu` | chroma 执行计划。`opencl` 不可用或执行失败时回退 CPU，不影响出图；非法值回退 `auto`。 |
 
 补充说明：
 
@@ -147,8 +155,92 @@ myphoto --config /path/to/config.toml list
 - 手改配置导致的非法值不会阻止启动：`[download] batch_limit` 与
   `[audit] retention_days` 非法时回退默认或钳制到合法值并打印警告；
   `[scanner] hash_workers` 非法或非正数时回退到源码默认值。
-- 自动生成的配置模板中整个 `[tagging]` 段都是注释状态；在你显式覆盖
-  之前，上表中的默认值直接生效。
+- 自动生成的配置模板中整个 `[tagging]` 段都是注释状态；`[denoise]`
+  段头会生成，但具体键为注释状态。在你显式覆盖之前，上表默认值直接生效。
+- NAFNet 与智能标签共用 `[tagging] models_dir`（默认 `backend/models/`），
+  但两者的开关互相独立：关闭 `[tagging] enabled` 不会禁用 NAFNet。
+
+## 图像降噪
+
+在图库图片的编辑器中打开“调整”页，即可看到“AI 降噪”区块。降噪是后端
+生成的预处理图源，位于曝光、曲线、清晰度等 WebGL 调整之前；开关、方式
+和强度只影响本次编辑与导出，不回写原图，也不加入调色参数预设。
+
+| 方式 | 模型与适用场景 |
+| --- | --- |
+| **色度分离 `chroma`（推荐，默认）** | 无需模型。亮度通道轻度 NL-means、色度通道强力降噪，更适合高 ISO 夜景与彩色噪点；有可用 OpenCL 设备时加速，否则使用 CPU。 |
+| **深度平滑 `nafnet`（可选）** | 使用 NAFNet-width32 SIDD 权重，偏向整体深度平滑，可能抹掉细纹理；首次使用需要加载模型并编译推理形状，速度明显慢于 chroma。 |
+
+使用要点：
+
+- 强度为 **0 / 25 / 50 / 75 / 100** 五档，默认关闭、开启后默认 50%。
+  拖动时只更新数值，松手后才请求新的降噪图；切换方式或重新开启会立即
+  换源。按住“看原图”可临时对比未降噪图源。
+- 适屏预览的长边上限为 1600px；放大到 100% 或导出时按需生成 / 读取
+  `full` 原尺寸版本。RAW 在解码后的 RGB 图上处理（优先内嵌 JPEG 预览），
+  不是 RAW Bayer 域降噪。降噪缓存 JPEG 不携带 EXIF，导出时会从原图重新
+  注入。
+- 首次生成会等待推理，页面显示已用时间；结果以 JPEG 永久缓存，相同
+  图片、策略、实际后端、尺寸和强度再次请求时直接命中。1600 档编码质量
+  为 85，full 档为 92。
+- 首次渲染响应的 `X-Rel-Noise` 很低时，面板提示“该图噪声很低，通常
+  无需降噪”；提示不会阻止手动开启。
+- NAFNet 不可用时，前端会提示并自动切回 `chroma`、保持降噪开启。
+  本地图片模式不经过服务器，因此没有该区块。
+
+### 部署 NAFNet（可选）
+
+`chroma` 随常规依赖直接可用，无需下载模型。NAFNet 的 ONNX 与 OpenVINO /
+ONNX Runtime 运行时也不需要 PyTorch；只有**导出模型的准备机**需要一次性
+安装 torch。
+
+1. 从 [NAFNet 官方仓库](https://github.com/megvii-research/NAFNet) 的
+   Pre-trained Models 表下载 **Denoising / SIDD / NAFNet-width32** 权重，
+   保存为 `backend/models/denoise/NAFNet-SIDD-width32.pth`。注意不要下成
+   GoPro 去模糊权重。
+2. 在准备机的仓库根目录执行：
+
+   ```bash
+   pip install torch onnx onnxruntime
+   python scripts/export_denoise_onnx.py
+   ```
+
+   脚本会从 checkpoint 核对网络结构并生成
+   `backend/models/denoise/nafnet-sidd-w32.onnx`（约 117 MB），同时比较
+   PyTorch 与 ONNX Runtime 的输出。
+3. 部署时只需把生成的 ONNX 拷到服务器的同一相对路径。若修改过
+   `[tagging] models_dir`，则实际路径是
+   `<models_dir>/denoise/nafnet-sidd-w32.onnx`。无需拷贝 `.pth`，服务器
+   也无需安装 torch。
+4. 重启服务并重新打开编辑器；方式下拉出现“深度平滑”即表示模型文件已
+   识别。也可通过登录后访问 `GET /api/denoise/capabilities` 查看计划，
+   实际出图响应的 `X-Denoise-Backend` 会显示 `openvino` 或 `ort-cuda`。
+
+```toml
+[denoise]
+enabled = true
+chroma_device = "auto"   # auto | opencl | cpu
+nafnet_device = "auto"   # auto | cpu | cuda
+```
+
+无 NVIDIA GPU 时，NAFNet 默认使用 OpenVINO：探测到 Intel GPU 则以 FP16
+运行，否则使用 CPU。NVIDIA 加速需另行把 `onnxruntime` 换成
+`onnxruntime-gpu` 并准备与 wheel 匹配的 CUDA / cuDNN 运行库；步骤与智能
+标签的 CUDA 部署相同，见 [部署指南](docs/deployment.md#2-cuda-加速nvidia-显卡可选)。
+显式选择 `cuda` 但会话未真正启用 CUDA 时会返回 409，不会静默标记为
+CUDA 结果。
+
+OpenCL 大图会按设备的单 buffer 上限自动竖条分块并融合；NAFNet 则使用
+512×512 tile、64px overlap 与二维 Hann 窗融合。OpenVINO 编译缓存位于系统
+临时目录的 `myphoto-ov-cache/`，删除后只会在下次请求时重新编译。
+
+缓存位于
+`<data_dir>/.cache/thumbnails/<sha1前2位>/<sha1>/denoise/`，文件名形如
+`nafnet-openvino-1600-s050.jpg`。升级模型或修改算法后，相同键的旧 JPEG
+不会自动失效，需要通过管理后台清理缩略图缓存（或删除对应 `denoise/`
+缓存）后重新生成。完整后端选择、性能参考、权限与故障排查见
+[部署指南](docs/deployment.md#图像降噪后端与-nafnet-模型可选) 和
+[降噪执行后端部署说明](docs/denoise-nafnet-deployment.md)。
 
 ## 智能标签（可选）
 
@@ -311,7 +403,7 @@ OpenVINO IR；两个 InsightFace 文件来自 InsightFace 官方模型库
 检出就是这样配置的）：
 
 - `<data_dir>/app.db` —— 用户、图库、元数据、审计日志、LUT 启用状态与显示名、智能标签与图像 / 人脸向量、人物簇（人脸向量属生物特征数据，备份请注意保密；需要备份）。
-- `<data_dir>/.cache/thumbnails/` —— 磁盘图片缓存（缩略图与 RAW 全尺寸渲染产物），可完全重建。
+- `<data_dir>/.cache/thumbnails/` —— 磁盘图片缓存（缩略图、RAW 全尺寸渲染产物，以及 `denoise/` 下的降噪变体），可完全重建；无需备份。
 - `<data_dir>/luts/<分组>/*.cube` —— 可选的滤镜 LUT 文件；启用状态与显示名存于 `app.db`，把新 `.cube` 放进对应分组目录后在 admin 页面点"重新扫描"。
 - `config.toml` —— 含 `jwt_secret`（需要备份）。
 
@@ -360,7 +452,7 @@ cd frontend && pnpm dev
 ## 部署
 
 局域网 HTTP（随仓库 Caddyfile）、公网域名 + 自动 HTTPS、进程常驻、
-防火墙说明，以及智能标签模型文件的部署要求，见
+防火墙说明，以及降噪与智能标签模型的部署要求，见
 [docs/deployment.md](docs/deployment.md)（中文）。
 
 ## 许可证

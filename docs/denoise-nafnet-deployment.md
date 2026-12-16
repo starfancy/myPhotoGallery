@@ -83,8 +83,9 @@ chroma_device = "auto"
 | `cpu` | 强制 OpenVINO CPU（原型实测通常快于 ORT CPU），不会重新探测并改用 GPU |
 | `cuda` | 强制 ORT-CUDA；环境没有 CUDA EP 时抛 `NafnetUnavailable`，capabilities 显示不可用、降噪请求返回 409 |
 
-实际 backend 标签：`ort-cuda`、`openvino`、`ort-cpu`。其中 `ort-cpu` 保留给
-OpenVINO 整体不可用时的回退枚举，正常部署的 CPU 兜底为 `openvino`。
+实际 backend 标签：`ort-cuda`、`openvino`、`ort-cpu`。正常自动计划的
+CPU 路径为 `openvino`；`ort-cpu` 仅保留给显式构造的 ORT CPU 适配器与
+测试，**当前没有 OpenVINO 失败后自动回退 ORT-CPU 的执行链**。
 
 模型与会话均在首次 NAFNet 请求时惰性加载。OpenVINO compiled model 按输入
 形状缓存，但 **infer request 每次调用新建**，不跨线程共享；ORT session 可共享。

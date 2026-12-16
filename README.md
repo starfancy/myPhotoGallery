@@ -39,6 +39,12 @@ they are.
   the whole pipeline in-browser without any upload. LUT files live in
   `<data_dir>/luts/<group>/`; admins enable/disable, rename, and reorder them
   on a `/admin/luts` page with per-group select-all.
+- Server-side image denoising in the editor: the default `chroma` mode needs
+  no model and falls back from OpenCL to CPU on failure; optional NAFNet
+  deployment adds a "deep smoothing" strategy. Five strength levels, 1600-px
+  fit and full-resolution output, permanent parameter-specific caches, and
+  no writes to the originals. Local-image mode (`local=1`) never uploads the
+  image and therefore does not offer server-side denoising.
 - Batch ZIP download of multiple originals — streamed, zip64-capable, with a
   server-side per-request cap.
 - Audit log of admin and security events, with configurable retention and CSV
@@ -154,6 +160,10 @@ on the admin Settings page.
 | `[tagging] scan_on_import` | `true` | boolean | The server's background scanner synchronously tags newly added/changed photos; unchanged files never reach the models. No effect when `enabled = false` or model files are absent. |
 | `[tagging] models_dir` | `"backend/models"` | directory path | Directory holding the tagger models; relative paths resolve against the directory containing `config.toml`. See [Smart tagging](#smart-tagging-optional). |
 | `[tagging] device` | `"auto"` | `auto` / `cpu` / `cuda` | Inference backend selection. `auto` uses ONNX Runtime CUDA when `onnxruntime-gpu` is installed, otherwise the OpenVINO plan; an explicit `cuda` that is unavailable disables tagging with a clear error instead of silently falling back. |
+| `[denoise] enabled` | `true` | boolean | Master switch for editor denoising. `false` hides the controls and direct denoise API requests return 409; other editing remains available. |
+| `[denoise] relnoise_hint_threshold` | `0.01` | number | Low-noise hint threshold; invalid types fall back to `0.01`. The frontend currently always uses the default `0.01`; changing this key does not change the displayed hint. |
+| `[denoise] nafnet_device` | `"auto"` | `auto` / `cpu` / `cuda` | NAFNet plan: `auto` probes ORT-CUDA, OpenVINO GPU, then OpenVINO CPU; `cpu` pins OpenVINO CPU; `cuda` requires ORT-CUDA and returns 409 when unavailable. Invalid values fall back to `auto`. |
+| `[denoise] chroma_device` | `"auto"` | `auto` / `opencl` / `cpu` | chroma execution plan. Missing or failing OpenCL falls back to CPU without failing the image; invalid values fall back to `auto`. |
 
 Notes:
 
@@ -163,8 +173,109 @@ Notes:
   `[download] batch_limit` / `[audit] retention_days` values fall back or are
   clamped with a warning, and an invalid/non-positive
   `[scanner] hash_workers` falls back to the source default.
-- The whole `[tagging]` section is commented out in the generated template;
-  the defaults in the table above apply until you override them.
+- The whole `[tagging]` section is commented out in the generated template.
+  The `[denoise]` header is emitted, but its individual keys are commented.
+  The defaults in the table above apply until you override them.
+- NAFNet and smart tagging share `[tagging] models_dir` (default
+  `backend/models/`), but their switches are independent: disabling
+  `[tagging] enabled` does not disable NAFNet.
+
+## Image denoising
+
+Open a gallery photo in the editor's **Adjust** panel to find the **AI
+denoise** block. Denoising is a server-rendered source image placed before
+WebGL adjustments such as exposure, curves, and clarity. Its enabled state,
+strategy, and strength affect only the current edit and export; originals are
+never modified, and denoise settings are not part of adjustment presets.
+
+| Strategy | Model and intended use |
+| --- | --- |
+| **Chroma separation `chroma` (recommended, default)** | No model required. Light NL-means processing for luma and stronger processing for chroma, suited to high-ISO night shots and color noise. Uses OpenCL when available and CPU otherwise. |
+| **Deep smoothing `nafnet` (optional)** | NAFNet-width32 SIDD weights for heavier overall smoothing; it can remove fine texture. First use loads the model and compiles inference shapes, and it is substantially slower than chroma. |
+
+Usage details:
+
+- Strength is quantized to **0 / 25 / 50 / 75 / 100**. Denoising starts off;
+  enabling it defaults to 50%. Dragging updates the number without requesting
+  a new image; release the slider to commit. Switching strategy or enabling
+  denoise reloads immediately. Hold-to-compare temporarily shows the
+  non-denoised source.
+- Fit previews cap the long edge at 1600 px. The 100% view and export generate
+  or reuse a `full` original-resolution variant on demand. RAW images are
+  processed after decoding to RGB (normally from the embedded JPEG preview),
+  not in Bayer space. Denoise cache JPEGs do not carry EXIF; the export flow
+  injects it again from the original.
+- The first render waits for inference and the UI shows elapsed time. Results
+  are cached permanently as JPEGs and reused for the same source, strategy,
+  actual backend, size, and quantized strength. Encoding quality is 85 for
+  1600-px output and 92 for full-size output.
+- When the first render reports very low `X-Rel-Noise`, the panel suggests
+  that the image probably does not need denoising. This is only a hint and
+  never blocks manual use.
+- If NAFNet is unavailable, the UI falls back to `chroma` and keeps denoising
+  enabled. Local-image mode does not call the server and therefore hides the
+  denoise block.
+
+### Deploying NAFNet (optional)
+
+`chroma` works with the regular dependencies and needs no model. The NAFNet
+ONNX runtime uses the already-declared OpenVINO / ONNX Runtime packages;
+PyTorch is required only on the preparation machine that exports the model.
+
+1. Download **Denoising / SIDD / NAFNet-width32** from the Pre-trained Models
+   table in the official [NAFNet repository](https://github.com/megvii-research/NAFNet).
+   Save it as `backend/models/denoise/NAFNet-SIDD-width32.pth`; do not use
+   the GoPro deblurring weights.
+2. On the preparation machine, from the repository root:
+
+   ```bash
+   pip install torch onnx onnxruntime
+   python scripts/export_denoise_onnx.py
+   ```
+
+   The script verifies the architecture against the checkpoint, writes
+   `backend/models/denoise/nafnet-sidd-w32.onnx` (~117 MB), and compares
+   PyTorch with ONNX Runtime output.
+3. Copy only the resulting ONNX file to the same relative location on the
+   server. With a custom `[tagging] models_dir`, the exact path is
+   `<models_dir>/denoise/nafnet-sidd-w32.onnx`. The `.pth` file and PyTorch
+   are not needed at runtime.
+4. Restart the service and reopen the editor. **Deep smoothing** appears in
+   the strategy select when the model file is recognized. Authenticated
+   `GET /api/denoise/capabilities` reports the selected plan, and the actual
+   render response's `X-Denoise-Backend` header is `openvino` or `ort-cuda`.
+
+```toml
+[denoise]
+enabled = true
+chroma_device = "auto"   # auto | opencl | cpu
+nafnet_device = "auto"   # auto | cpu | cuda
+```
+
+Without an NVIDIA GPU, NAFNet defaults to OpenVINO: Intel GPUs use FP16 and
+other hosts use CPU. NVIDIA acceleration additionally requires replacing
+`onnxruntime` with `onnxruntime-gpu` and installing the CUDA/cuDNN runtime
+libraries matching that wheel; follow the same CUDA setup as smart tagging in
+the [deployment guide](docs/deployment.md#2-cuda-加速nvidia-显卡可选).
+With explicit `cuda`, the session verifies that CUDA was actually enabled;
+otherwise the request returns 409 rather than silently tagging CPU output as
+CUDA.
+
+Large chroma images are split into vertical strips according to the device's
+single-buffer allocation limit and merged with overlap. NAFNet uses 512×512
+tiles, 64-px overlap, and 2D Hann blending. OpenVINO compilation artifacts are
+cached in `myphoto-ov-cache/` under the system temporary directory; deleting
+them only causes recompilation on the next request.
+
+Denoise variants live in
+`<data_dir>/.cache/thumbnails/<first2-of-sha1>/<sha1>/denoise/` with names
+such as `nafnet-openvino-1600-s050.jpg`. Replacing the model or changing the
+algorithm does not invalidate these keys automatically: clear the thumbnail
+cache through the admin UI (or remove the corresponding `denoise/` cache) to
+regenerate existing outputs. See the
+[deployment guide](docs/deployment.md#图像降噪后端与-nafnet-模型可选) and
+[NAFNet backend notes](docs/denoise-nafnet-deployment.md) for backend
+selection, reference timings, permissions, and troubleshooting.
 
 ## Smart tagging (optional)
 
@@ -355,7 +466,7 @@ containing `config.toml`); set `data_dir = "db"` in `[app]` yourself to get a
 `db/` layout (this project's own development checkout does that):
 
 - `<data_dir>/app.db` — users, galleries, metadata, audit log, LUT enable/label/sort metadata, smart tags plus image/face embeddings and person clusters (face embeddings are biometric data — keep backups private; back this up).
-- `<data_dir>/.cache/thumbnails/` — on-disk image cache (thumbnails plus full-size RAW renders); fully rebuildable.
+- `<data_dir>/.cache/thumbnails/` — on-disk image cache (thumbnails, full-size RAW renders, and denoise variants under `denoise/`); fully rebuildable and need not be backed up.
 - `<data_dir>/luts/<group>/*.cube` — optional filter LUT files; metadata (enabled, label, sort_order) lives in `app.db`, add new `.cube` files here and use the admin "rescan" button.
 - `config.toml` — includes `jwt_secret` (back this up).
 
@@ -410,7 +521,8 @@ cd frontend && pnpm dev
 
 See [docs/deployment.md](docs/deployment.md) (in Chinese) for LAN HTTP with
 the shipped Caddyfile, public-domain HTTPS with automatic certificates,
-process persistence, firewall notes, and placing the smart-tag model files.
+process persistence, firewall notes, and deploying denoise engines and
+smart-tag model files.
 
 ## License
 
