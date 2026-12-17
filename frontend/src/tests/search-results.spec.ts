@@ -84,7 +84,8 @@ describe("SearchResults", () => {
     // 图片角标之外，缩略图本身都在
     expect(w.findAll("img").length).toBeGreaterThanOrEqual(3)
     // itemsChange 已上抛
-    expect((w.emitted("itemsChange")!.at(-1) as ImageRowish[])[0]).toHaveLength(2)
+    const items = w.emitted("itemsChange")!.at(-1) as unknown as ImageRowish[][]
+    expect(items[0]).toHaveLength(2)
   })
 
   it("加载更多：带 cursor 追加图片", async () => {
