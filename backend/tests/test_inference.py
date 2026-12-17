@@ -1,10 +1,13 @@
 """inference 设备/provider 决策纯函数（不加载任何模型）。"""
 
 import sys
+import tomllib
 import types
+from pathlib import Path
 
 import onnxruntime as ort
 import pytest
+from packaging.requirements import Requirement
 
 from myphoto.services.inference import (
     BackendUnavailable,
@@ -111,6 +114,19 @@ def test_preload_calls_ort_when_no_cuda_runtime_on_path(tmp_path, monkeypatch):
 
 
 # ---------- disable_openvino_telemetry ----------
+
+
+def test_openvino_telemetry_is_pinned_to_single_argument_send_func():
+    # 2026.x GA4 _send_func(request_data, timeout) 与下方单参数 no-op 补丁不兼容。
+    pyproject = Path(__file__).resolve().parents[2] / "pyproject.toml"
+    dependencies = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["dependencies"]
+    requirement = next(
+        (req for value in dependencies if (req := Requirement(value)).name == "openvino-telemetry"),
+        None,
+    )
+
+    assert requirement is not None, "openvino-telemetry must be declared explicitly"
+    assert str(requirement.specifier) == "==2025.2.0"
 
 
 def test_disable_telemetry_replaces_backend_sends_with_noop(monkeypatch):
