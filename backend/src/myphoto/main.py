@@ -74,7 +74,12 @@ def build_app(config_path: Union[str, Path, None] = None) -> FastAPI:
                 tagger = candidate
             else:
                 log.warning("tagging disabled: %s", candidate.unavailable_reason())
-        scanner = Scanner(sm, hash_workers=cfg.scanner_hash_workers, tagger=tagger)
+        scanner = Scanner(
+            sm,
+            hash_workers=cfg.scanner_hash_workers,
+            tagger=tagger,
+            auto_cluster=cfg.tagging_cluster_on_import,
+        )
         await scanner.start()
         async with sm() as session:
             roots = (

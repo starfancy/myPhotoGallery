@@ -71,7 +71,8 @@ class _RootStatus:
     status: str = "idle"
     last_scan_at: int | None = None
     last_scan_error: str | None = None
-    # Live progress (in-memory only). phase is idle|walking|hashing|committing.
+    # Live progress (in-memory only). phase is
+    # idle|walking|hashing|committing|clustering.
     phase: str = "idle"
     total_files: int = 0
     processed_files: int = 0
@@ -113,7 +114,13 @@ class _ScanRecord:
 
 
 class Scanner:
-    def __init__(self, sessionmaker, hash_workers: int | None = None, tagger=None):
+    def __init__(
+        self,
+        sessionmaker,
+        hash_workers: int | None = None,
+        tagger=None,
+        auto_cluster: bool = True,
+    ):
         self._sm = sessionmaker
         # [scanner].hash_workers override from config.toml; None/non-positive
         # falls back to the source default _HASH_WORKERS.
@@ -126,6 +133,9 @@ class Scanner:
         # 无模型环境）。非 None 时仅对 changed（新/变）图片同步打标，
         # 未变图片（mtime+size 相同）走 unchanged 分支根本不碰 tagger。
         self._tagger = tagger
+        # [tagging].cluster_on_import：扫描收尾自动增量聚类。仅在有 tagger
+        # （扫描打标开启）时生效；关闭后行为与接入前一致，需手动 tag cluster。
+        self._auto_cluster = auto_cluster
         self._queue: asyncio.Queue[int] = asyncio.Queue()
         self._enqueued: set[int] = set()
         self._worker: asyncio.Task[None] | None = None
@@ -232,13 +242,17 @@ class Scanner:
                 status.last_scan_error = error
                 status.reset_progress()
             else:
-                status.status = "idle"
                 status.last_scan_at = last_scan_at
                 status.last_scan_error = None
+                cluster_detail = await self._auto_cluster_faces(root_id, status)
+                status.status = "idle"
                 status.reset_progress()
                 await self._audit(
                     root_id, "scan_finish",
-                    detail=f"last_scan_at={last_scan_at}",
+                    detail=(
+                        f"last_scan_at={last_scan_at}"
+                        + (f" {cluster_detail}" if cluster_detail else "")
+                    ),
                 )
         except Exception:
             # A crash in _audit itself must not strand the root in "running":
@@ -247,6 +261,39 @@ class Scanner:
                 status.status = "idle"
                 status.reset_progress()
             raise
+
+    async def _auto_cluster_faces(
+        self, root_id: int, status: _RootStatus,
+    ) -> str | None:
+        """扫描收尾自动跑一次增量人脸聚类（[tagging].cluster_on_import）。
+
+        与 `myphoto tag cluster` 同一个函数：只处理 cluster_id IS NULL 的
+        合格人脸，已入簇（含用户命名）的脸不会被重算。用"未分配数 > 0"
+        判断而非"本轮有没有新脸"，顺带补上历史遗留的未聚人脸。
+
+        失败只记日志与审计：图片/标签已提交入库，聚类由下次扫描或 CLI 补跑。
+        """
+        if self._tagger is None or not self._auto_cluster:
+            return None
+        from myphoto.services.tagging_jobs import cluster_faces, count_unassigned_faces
+
+        try:
+            if await count_unassigned_faces(self._sm) == 0:
+                return None
+            status.phase = "clustering"
+            stats = await cluster_faces(self._sm)
+            detail = f"assigned={stats.assigned} new_clusters={stats.new_clusters}"
+            log.info("scan-time clustering root=%s %s", root_id, detail)
+            await self._audit(root_id, "tag_cluster_auto", detail=detail)
+            return detail
+        except Exception as exc:
+            log.warning(
+                "scan-time clustering failed for root=%s: %s", root_id, exc,
+            )
+            await self._audit(
+                root_id, "tag_cluster_error", detail=str(exc)[:500],
+            )
+            return None
 
     async def _audit(self, root_id: int, action: str, detail: str | None = None) -> None:
         """Emit a scanner-lifecycle audit event on a dedicated session.

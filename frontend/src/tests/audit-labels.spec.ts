@@ -11,6 +11,7 @@ const BACKEND_ACTIONS = [
   "image_delete", "image_restore", "trash_purge",
   "thumb_cache_purge",
   "scan_start", "scan_finish", "scan_error", "rescan_exif",
+  "tag_cluster_auto", "tag_cluster_error",
   "fs_browse", "settings_update",
 ]
 

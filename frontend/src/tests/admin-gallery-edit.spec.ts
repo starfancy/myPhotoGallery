@@ -210,6 +210,27 @@ describe("AdminGalleryEdit", () => {
     expect(bar.attributes("aria-valuenow")).toBe("40")
   })
 
+  it("shows clustering phase instead of stale progress", async () => {
+    const clustering = {
+      ...GALLERY,
+      roots: [
+        {
+          ...GALLERY.roots[0],
+          status: "running",
+          phase: "clustering",
+          total_files: 10,
+          processed_files: 10,
+          started_at: 1_700_000_000,
+        },
+      ],
+    }
+    mockFetchSequence({ body: clustering })
+    const w = await mountView()
+
+    expect(w.text()).toContain("正在对人脸做增量聚类")
+    expect(w.text()).not.toContain("(100%)")
+  })
+
   it("polls every 2s while a scan is running and stops when idle", async () => {
     vi.useFakeTimers()
     const running = {

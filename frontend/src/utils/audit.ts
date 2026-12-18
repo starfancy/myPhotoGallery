@@ -26,6 +26,8 @@ export const AUDIT_ACTION_LABELS = {
   scan_start: "开始扫描",
   scan_finish: "完成扫描",
   scan_error: "扫描失败",
+  tag_cluster_auto: "自动聚类人脸",
+  tag_cluster_error: "自动聚类失败",
   rescan_exif: "重扫 EXIF",
   fs_browse: "浏览目录",
   settings_update: "更新设置",

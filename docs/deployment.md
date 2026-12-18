@@ -591,6 +591,7 @@ myphoto tag status
 [tagging]
 enabled = true            # 总开关；false 时扫描器与 CLI 都不打标
 scan_on_import = true     # 后台扫描时对新增/变化图片同步打标
+cluster_on_import = true  # 扫描收尾自动增量聚类人脸（与 tag cluster 同一函数）
 models_dir = "backend/models"
 # device = "auto"         # auto | cpu | cuda；cuda 需 onnxruntime-gpu，见第 2 节
 ```
@@ -626,13 +627,19 @@ myphoto tag run --gallery "我的照片"            # 打完自动增量聚类
 myphoto tag run --gallery G --folder "旅行/成都"  # 只打某个子文件夹
 myphoto tag run --gallery G --retry-failed       # 只重试历史失败项（如修复解码器后的 RAW）
 myphoto tag run --gallery G --force              # 模型升级后强制重打（含成功项）
-myphoto tag cluster                              # 仅对未分配人脸重新聚类
+myphoto tag cluster                              # 手动补跑增量聚类（扫描已自动聚类，此命令用于旧库/关闭自动聚类时）
 myphoto tag relabel                              # 用已存向量秒级重算场景标签
 myphoto tag gc                                   # 清理 --force 重打后的孤儿人物簇
 ```
 
 普通 run 没有可处理图片（scanned=0）而范围内存在失败项时，命令会
 直接打印 `--retry-failed` 提示，避免误判为命令失效。
+
+Web 后台扫描（`myphoto serve`）在每轮根目录扫描收尾自动跑一次与
+`tag cluster` 相同的增量人脸聚类（`[tagging].cluster_on_import = true`，
+默认开启；关闭后需手动执行 `myphoto tag cluster`）。首次启用时若库内
+存在历史遗留的未聚人脸，会在下一次扫描的收尾阶段一次性补齐，
+扫描状态会短暂显示"人脸聚类中"。
 
 注意：命令行 `myphoto rescan` 不挂载打标器，不会触发模型；命令行
 场景的打标统一走 `myphoto tag run`。

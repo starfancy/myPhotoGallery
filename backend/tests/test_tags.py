@@ -19,6 +19,7 @@ from sqlalchemy import func, select, update
 from myphoto.cli import cli
 from myphoto.core.db import create_all, make_engine, make_sessionmaker
 from myphoto.core.models import (
+    AuditLog,
     FaceCluster,
     FaceEmbedding,
     Folder,
@@ -1134,6 +1135,78 @@ async def test_scanner_hook_tag_failure_does_not_break_scan(env):
         assert img.scene_major is None  # 标签没落上
         # 但图片本身入库正常
         assert img.filename == "a.jpg"
+
+
+# ---------- 扫描收尾自动聚类 ----------
+
+
+def _face_tagger() -> FakeTagger:
+    return FakeTagger(FakeTagResult(person_count=1, image_embedding=_unit_vec(512, 1)))
+
+
+async def test_scanner_scan_tail_auto_clusters_new_faces(env):
+    root_dir, sm, root_id, _gallery_id = env
+    _jpg(root_dir / "a.jpg")
+
+    scanner = Scanner(sm, tagger=_face_tagger())
+    await scanner.scan_root_now(root_id)
+
+    async with sm() as s:
+        face = (await s.execute(select(FaceEmbedding))).scalar_one()
+        assert face.cluster_id == "P001"
+        cluster = await s.get(FaceCluster, "P001")
+        assert cluster is not None
+        assert cluster.sample_face_id == face.id
+        actions = (await s.execute(select(AuditLog.action))).scalars().all()
+    assert "tag_cluster_auto" in actions
+
+    # 第二轮扫描文件未变：没有待分配脸，聚类是空操作（不新增簇、不再写审计）
+    await scanner.scan_root_now(root_id)
+    async with sm() as s:
+        clusters = (await s.execute(select(FaceCluster))).scalars().all()
+        auto_audits = (await s.execute(
+            select(AuditLog).where(AuditLog.action == "tag_cluster_auto")
+        )).scalars().all()
+    assert len(clusters) == 1
+    assert len(auto_audits) == 1
+
+
+async def test_scanner_auto_cluster_can_be_disabled(env):
+    root_dir, sm, root_id, _gallery_id = env
+    _jpg(root_dir / "a.jpg")
+
+    scanner = Scanner(sm, tagger=_face_tagger(), auto_cluster=False)
+    await scanner.scan_root_now(root_id)
+
+    async with sm() as s:
+        face = (await s.execute(select(FaceEmbedding))).scalar_one()
+        assert face.cluster_id is None
+        assert (await s.execute(select(FaceCluster))).scalars().all() == []
+
+
+async def test_scanner_auto_cluster_failure_does_not_fail_scan(env, monkeypatch):
+    root_dir, sm, root_id, _gallery_id = env
+    _jpg(root_dir / "a.jpg")
+
+    async def boom(*_args, **_kwargs):
+        raise RuntimeError("cluster boom")
+
+    monkeypatch.setattr("myphoto.services.tagging_jobs.cluster_faces", boom)
+    scanner = Scanner(sm, tagger=_face_tagger())
+    await scanner.scan_root_now(root_id)
+
+    status = scanner.get_status(root_id)
+    assert status["status"] == "idle"
+    assert status["last_scan_error"] is None
+    assert status["last_scan_at"] is not None
+
+    async with sm() as s:
+        img = (await s.execute(select(Image))).scalar_one()
+        assert img.scene_major == "自然风光"  # 打标结果照常入库
+        face = (await s.execute(select(FaceEmbedding))).scalar_one()
+        assert face.cluster_id is None  # 聚类失败：脸留待下次补跑
+        actions = (await s.execute(select(AuditLog.action))).scalars().all()
+    assert "tag_cluster_error" in actions
 
 
 # ---------- CLI ----------

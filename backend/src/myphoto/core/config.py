@@ -55,6 +55,7 @@ class AppConfig:
     tagging_enabled: bool          # 总开关；false 时 scanner/CLI 都不打标
     tagging_models_dir: str        # 模型目录；相对路径相对 config.toml 所在目录解析
     tagging_scan_on_import: bool    # 扫描时对新变图片同步打标（设计 §3.1；不变文件不受影响）
+    tagging_cluster_on_import: bool  # 扫描收尾自动增量聚类人脸（设计 §3.3；默认 true）
     tagging_device: str             # "auto" | "cpu" | "cuda"；非法值回退 auto
     # [denoise] section（图像降噪，编辑器单图按需）
     denoise_enabled: bool                       # 总开关；默认开启，chroma-split 仅依赖 cv2
@@ -100,10 +101,13 @@ retention_days = 180
 # enabled = false 可整体关闭（scanner 与 CLI 都不打标）。
 # scan_on_import = true：扫描时对新增/变化图片同步打标；
 #   未变化的图片（mtime+size 相同）不受影响，存量图片用 `myphoto tag run` 打。
+# cluster_on_import = true：扫描收尾自动跑一次增量人脸聚类（只处理未分配新脸，
+#   与 `myphoto tag cluster` 同一函数）；大库首次启用可能让本次扫描尾部变长。
 # models_dir 默认 "backend/models"（相对本配置文件所在目录）；
 # 模型文件不进 git，部署时手动拷贝。
 # enabled = true
 # scan_on_import = true
+# cluster_on_import = true
 # models_dir = "backend/models"
 # device = "auto"        # auto | cpu | cuda；cuda 需安装 onnxruntime-gpu
 
@@ -191,6 +195,9 @@ def load_or_init(path: Union[str, Path]) -> AppConfig:
 
     tagging_enabled = _as_bool(tagging_section.get("enabled"), True)
     tagging_scan_on_import = _as_bool(tagging_section.get("scan_on_import"), True)
+    tagging_cluster_on_import = _as_bool(
+        tagging_section.get("cluster_on_import"), True
+    )
     tagging_models_dir = str(tagging_section.get("models_dir") or "backend/models")
     tagging_device_raw = str(tagging_section.get("device") or "auto").strip().lower()
     if tagging_device_raw not in ("auto", "cpu", "cuda"):
@@ -253,6 +260,7 @@ def load_or_init(path: Union[str, Path]) -> AppConfig:
         tagging_enabled=tagging_enabled,
         tagging_models_dir=tagging_models_dir,
         tagging_scan_on_import=tagging_scan_on_import,
+        tagging_cluster_on_import=tagging_cluster_on_import,
         tagging_device=tagging_device_raw,
         denoise_enabled=denoise_enabled,
         denoise_relnoise_hint_threshold=denoise_relnoise_hint_threshold,

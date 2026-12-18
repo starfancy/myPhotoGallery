@@ -85,10 +85,15 @@
                        :style="{ width: scanPercent(s) + '%' }"></div>
                 </div>
                 <div class="mt-1 text-xs text-ink-2">
-                  {{ s.processed_files ?? 0 }} / {{ s.total_files ?? 0 }} ({{ scanPercent(s) }}%)
-                  <span v-if="s.current_path" class="ml-2 truncate" :title="s.current_path">
-                    {{ s.current_path }}
-                  </span>
+                  <template v-if="s.phase === 'clustering'">
+                    扫描已完成，正在对人脸做增量聚类...
+                  </template>
+                  <template v-else>
+                    {{ s.processed_files ?? 0 }} / {{ s.total_files ?? 0 }} ({{ scanPercent(s) }}%)
+                    <span v-if="s.current_path" class="ml-2 truncate" :title="s.current_path">
+                      {{ s.current_path }}
+                    </span>
+                  </template>
                 </div>
               </div>
             </li>

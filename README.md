@@ -158,6 +158,7 @@ on the admin Settings page.
 | `[audit] retention_days` | `180` | `0`, `30`, `90`, `180`, `365` (`0` = keep forever; other integers are clamped to the nearest choice) | Audit log retention; expired rows are purged at startup and on the daily schedule. |
 | `[tagging] enabled` | `true` | boolean | Master switch for smart tagging; when false neither the background scanner nor the `myphoto tag` CLI loads any model. |
 | `[tagging] scan_on_import` | `true` | boolean | The server's background scanner synchronously tags newly added/changed photos; unchanged files never reach the models. No effect when `enabled = false` or model files are absent. |
+| `[tagging] cluster_on_import` | `true` | boolean | After each successful root scan the background scanner runs one incremental face clustering pass (same routine as `myphoto tag cluster`); only unassigned faces are processed. Set `false` to keep clustering manual. |
 | `[tagging] models_dir` | `"backend/models"` | directory path | Directory holding the tagger models; relative paths resolve against the directory containing `config.toml`. See [Smart tagging](#smart-tagging-optional). |
 | `[tagging] device` | `"auto"` | `auto` / `cpu` / `cuda` | Inference backend selection. `auto` uses ONNX Runtime CUDA when `onnxruntime-gpu` is installed, otherwise the OpenVINO plan; an explicit `cuda` that is unavailable disables tagging with a clear error instead of silently falling back. |
 | `[denoise] enabled` | `true` | boolean | Master switch for editor denoising. `false` hides the controls and direct denoise API requests return 409; other editing remains available. |
@@ -328,8 +329,11 @@ RGB image and downsample internally.
   are in place, the server's background scanner tags each newly added or
   changed photo synchronously in the same pass (unchanged files never reach
   the models). A per-photo failure is recorded as `tag_error` and never
-  blocks the scan. Note that the standalone `myphoto rescan` CLI command
-  does not run models — use `myphoto tag run` for command-line tagging.
+  blocks the scan. With `cluster_on_import` on (default), a successful scan
+  ends with one incremental face clustering pass, so new people show up on
+  the People page without running the CLI. Note that the standalone
+  `myphoto rescan` CLI command does not run models — use `myphoto tag run`
+  for command-line tagging.
 - **Batch backfill** — tag an existing library (or retry failures) with the
   CLI below. Runs are resumable: already-tagged and unchanged photos are
   skipped; `--force` re-tags everything in the selected scope.
@@ -338,7 +342,7 @@ RGB image and downsample internally.
 myphoto tag status                                              # per-gallery tagged/pending/failed + "models ready"
 myphoto tag run [--gallery G] [--folder SUBPATH] [--force] [--retry-failed]  # tag pending photos, then auto-cluster;
 #   --retry-failed retries only past failures (tag_error set), mutually exclusive with --force
-myphoto tag cluster                                             # incremental re-cluster of unassigned faces
+myphoto tag cluster                                             # manual incremental re-cluster (scans already auto-cluster)
 myphoto tag relabel                                             # re-derive scene tags from stored embeddings (no vision model runs)
 myphoto tag gc [--include-named]                                # delete orphaned person clusters
 myphoto tag face-refresh                                        # quality-gate backfill: dry-run status breakdown (no writes)

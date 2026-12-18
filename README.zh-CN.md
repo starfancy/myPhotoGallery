@@ -141,6 +141,7 @@ myphoto --config /path/to/config.toml list
 | `[audit] retention_days` | `180` | `0`、`30`、`90`、`180`、`365`（`0` = 永不清理；其他整数钳制到最近的合法值） | 审计日志保留天数；启动时与每日定时任务都会清理过期记录。 |
 | `[tagging] enabled` | `true` | 布尔值 | 智能标签总开关；为 false 时后台扫描器与 `myphoto tag` CLI 都不加载任何模型。 |
 | `[tagging] scan_on_import` | `true` | 布尔值 | 服务端后台扫描器对新增 / 变化图片同步打标；未变化文件不会进入模型。`enabled = false` 或模型缺失时无效。 |
+| `[tagging] cluster_on_import` | `true` | 布尔值 | 每轮根目录扫描成功后自动跑一次增量人脸聚类（与 `myphoto tag cluster` 同一函数，只处理未分配人脸）。设为 `false` 可改回手动聚类。 |
 | `[tagging] models_dir` | `"backend/models"` | 目录路径 | 打标模型所在目录；相对路径相对于 `config.toml` 所在目录解析。见[智能标签（可选）](#智能标签可选)。 |
 | `[tagging] device` | `"auto"` | `auto` / `cpu` / `cuda` | 推理后端选择。`auto` 在安装了 onnxruntime-gpu 时走 ORT CUDA，否则走 OpenVINO 计划；显式写 `cuda` 但环境不具备时打标禁用并明确报错，不静默回退。 |
 | `[denoise] enabled` | `true` | 布尔值 | 编辑器降噪总开关。`false` 时隐藏入口，直接请求降噪端点返回 409；不影响其他编辑功能。 |
@@ -280,8 +281,10 @@ OpenCL 大图会按设备的单 buffer 上限自动竖条分块并融合；NAFNe
 - **入库时**——当 `enabled`、`scan_on_import` 均开启且模型就位时，
   服务端后台扫描器在同一轮扫描中对每张新增 / 变化图片同步打标
   （未变化文件不会进入模型）。单张失败只记录 `tag_error`，不会中断
-  扫描。注意命令行的 `myphoto rescan` 不挂载打标器、不会跑模型；
-  命令行打标请用 `myphoto tag run`。
+  扫描。`cluster_on_import`（默认开启）开启时，扫描收尾会再跑一次增量
+  人脸聚类，新人物无需命令行即可出现在人物页。注意命令行的
+  `myphoto rescan` 不挂载打标器、不会跑模型；命令行打标请用
+  `myphoto tag run`。
 - **存量补打**——用下方 CLI 给已有图库批量打标（也用于失败重试）。
   支持断点续跑：已打标、未变化的图片自动跳过；`--force` 会对选定
   范围内的图片全部重打。
@@ -290,7 +293,7 @@ OpenCL 大图会按设备的单 buffer 上限自动竖条分块并融合；NAFNe
 myphoto tag status                                              # 各图库 tagged/pending/failed 与 "models ready"
 myphoto tag run [--gallery G] [--folder 子路径] [--force] [--retry-failed]  # 给待打标图片打标，结束后自动增量聚类
 #   --retry-failed 只重试历史失败项（tag_error 非空），与 --force 互斥；普通 run 默认跳过失败项
-myphoto tag cluster                                             # 对未分配人脸做增量重新聚类
+myphoto tag cluster                                             # 手动补跑增量聚类（扫描已自动聚类，旧库或关闭开关时用）
 myphoto tag relabel                                             # 基于已存向量重算场景标签（不跑视觉模型）
 myphoto tag gc [--include-named]                                # 清理孤儿人物簇
 myphoto tag face-refresh                                        # 质量门存量清洗：dry-run 查看逐状态统计（不写库）

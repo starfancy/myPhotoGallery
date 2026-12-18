@@ -176,6 +176,14 @@ myphoto tag gc --include-named # 连已命名但变孤儿的簇也删
   参与聚类；没有新脸时 CLI 打印"无待分配人脸，跳过"，是空操作而非全量重聚
 - **`myphoto tag cluster`**：手动再跑一次同一个增量函数（同样只处理 NULL
   新脸）；真正的全量重聚需先 `--force` 重打清空 face 行
+- **Web 扫描收尾（2026-12 接入）**：`myphoto serve` 每轮根目录扫描成功后
+  自动跑一次同一个增量函数，开关 `[tagging].cluster_on_import`（默认
+  true）。用"未分配合格脸数 > 0"判断而非"本轮有没有新脸"，因此旧版本
+  只打标未聚类留下的存量脸也会在下次扫描时自动补齐；无待分配脸时是
+  空操作（一次 count 查询）。阶段号 `clustering` 随扫描状态返回，前端
+  显示"人脸聚类中"。失败只记 `tag_cluster_error` 审计与 warning，图片与
+  标签已入库，不影响扫描状态，下次扫描或 `tag cluster` 补跑。多根目录
+  启动时会每根都触发，但只有第一个实际计算，其余是 count + 空操作。
 - 聚类算法（落地版）：按 face id 顺序贪心，与任一已分配脸 cosine > 0.5
   归入其簇，否则新建 `Pxxx`（原型 0.45 阈值未直接采用；`low_confidence`
   标记未实现，留 Phase 4）

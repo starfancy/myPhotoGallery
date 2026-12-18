@@ -292,6 +292,21 @@ async def _persist_faces_only(s, image_id: int, result: TagResult, now: int) -> 
         ))
 
 
+async def count_unassigned_faces(sm) -> int:
+    """统计待聚类的合格人脸数（cluster_id IS NULL 且 quality_status='ok'）。
+
+    扫描收尾用它决定是否值得跑一次增量聚类；同一个条件也覆盖历史遗留的
+    未聚人脸（旧版本只打标不聚类），下次扫描会自动补上。
+    """
+    async with sm() as s:
+        return int((await s.execute(
+            select(func.count())
+            .select_from(FaceEmbedding)
+            .where(FaceEmbedding.cluster_id.is_(None))
+            .where(FaceEmbedding.quality_status == "ok")
+        )).scalar_one() or 0)
+
+
 async def cluster_faces(sm, progress_cb=None) -> ClusterStats:
     """增量人脸聚类：只处理 cluster_id IS NULL 的人脸。
 

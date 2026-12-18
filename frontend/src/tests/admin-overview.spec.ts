@@ -372,6 +372,27 @@ describe("AdminOverview", () => {
     expect(w.find('[role="progressbar"]').attributes("aria-valuenow")).toBe("25")
   })
 
+  it("shows clustering phase instead of stale progress", async () => {
+    mockStatus({
+      stats: { images: 0, galleries: 0, roots: 0, users: 1 },
+      scan_statuses: [
+        {
+          root_id: 1, gallery_id: 1, label: "Main", absolute_path: "/photos",
+          enabled: true, status: "running", last_scan_at: null,
+          last_scan_status: null, last_scan_error: null,
+          phase: "clustering", total_files: 20, processed_files: 20,
+          started_at: 1_700_000_000,
+        },
+      ],
+      recent_audit: [],
+    })
+    const w = mountView()
+    await flushPromises()
+
+    expect(w.text()).toContain("正在对人脸做增量聚类")
+    expect(w.text()).not.toContain("(100%)")
+  })
+
   it("polls status while a scan is running and stops when idle", async () => {
     vi.useFakeTimers()
     const running = {
